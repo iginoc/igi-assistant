@@ -492,6 +492,42 @@ Pebble.addEventListener('appmessage', function(e) {
   }
 });
 
+function loadConfigEntities(callback) {
+  if (!haUrl || !haToken) {
+    callback([], 'URL o token non configurati');
+    return;
+  }
+
+  var currentUrl = haUrl.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(currentUrl)) currentUrl = 'http://' + currentUrl;
+
+  fetch(currentUrl + '/api/states', {
+    headers: { 'Authorization': 'Bearer ' + haToken, 'Content-Type': 'application/json' }
+  })
+  .then(function(response) {
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  })
+  .then(function(data) {
+    var entities = data.filter(function(entity) {
+      return entity.entity_id.indexOf('light.') === 0 || entity.entity_id.indexOf('sensor.') === 0;
+    }).map(function(entity) {
+      var attributes = entity.attributes || {};
+      return {
+        id: entity.entity_id,
+        name: attributes.friendly_name || entity.entity_id,
+        state: entity.state,
+        unit: attributes.unit_of_measurement || ''
+      };
+    });
+    callback(entities, null);
+  })
+  .catch(function(err) {
+    console.log('Error fetching configuration entities: ' + err.message);
+    callback([], err.message);
+  });
+}
+
 function getConfigPage(options) {
   var html = [
     '<!DOCTYPE html>',
@@ -510,7 +546,6 @@ function getConfigPage(options) {
     '</head>',
     '<body>',
     '<form onsubmit="return false;">',
-    '<button id="refresh" type="button" style="margin-bottom: 20px; background-color: #666;">Aggiorna</button>',
     '<div style="margin: 20px 0;"><h3>URL Home Assistant</h3><input type="text" id="ha-url" placeholder="Es: http://192.168.1.10:8123" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
     '<div style="margin: 20px 0;"><h3>Token (Long-Lived)</h3><input type="text" id="ha-token" placeholder="Es: eyJhbGci..." style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
     '<div style="margin: 20px 0;"><h3>Il tuo Nickname</h3><input type="text" id="nickname" placeholder="Es: Igino" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"></div>',
@@ -519,56 +554,46 @@ function getConfigPage(options) {
     '<button id="save" type="button">Salva</button>',
     '</form>',
     '<script>',
-    'var savedConfig = ' + JSON.stringify(options) + ';',
+    'var savedConfig = ' + JSON.stringify(options).replace(/</g, '\\u003c') + ';',
+    'var entities = savedConfig.entities || [];',
     'if (savedConfig.nickname) { document.getElementById("nickname").value = savedConfig.nickname; }',
     'if (savedConfig.haUrl) { document.getElementById("ha-url").value = savedConfig.haUrl; }',
     'if (savedConfig.haToken) { document.getElementById("ha-token").value = savedConfig.haToken; }',
-    'function fetchResources() {',
-    '  var urlInput = document.getElementById("ha-url").value.trim();',
-    '  var currentToken = document.getElementById("ha-token").value.trim();',
-    '  if (!urlInput || !currentToken) { document.getElementById("lights-list").textContent = "Inserisci URL e Token per caricare le luci."; return; }',
-    '  if (!urlInput.startsWith("http")) { urlInput = "http://" + urlInput; document.getElementById("ha-url").value = urlInput; }',
-    '  var currentUrl = urlInput.replace(/\\/+$/, "");',
-    '  document.getElementById("lights-list").textContent = "Connessione a " + currentUrl + "...";',
-    '  fetch(currentUrl + "/api/states", { method: "GET", headers: { "Authorization": "Bearer " + currentToken, "Content-Type": "application/json" } })',
-    '  .then(function(response) {',
-    '    if (!response.ok) throw new Error("HTTP " + response.status + " " + response.statusText);',
-    '    return response.json();',
-    '  })',
-    '  .then(function(data) {',
-    '    var container = document.getElementById("lights-list"); container.innerHTML = "";',
-    '    var lights = data.filter(function(e) { return e.entity_id.startsWith("light."); });',
-    '    if (lights.length === 0) { container.textContent = "Nessuna luce trovata."; return; }',
-    '    lights.forEach(function(light) {',
-    '      var div = document.createElement("div"); div.className = "light-item";',
-    '      var cb = document.createElement("input"); cb.type = "checkbox"; cb.value = light.entity_id; cb.id = light.entity_id;',
-    '      if (savedConfig.lights && savedConfig.lights.indexOf(light.entity_id) !== -1) { cb.checked = true; }',
-    '      var lbl = document.createElement("label"); lbl.htmlFor = light.entity_id; lbl.textContent = (light.attributes.friendly_name || light.entity_id);',
-    '      div.appendChild(cb); div.appendChild(lbl); container.appendChild(div);',
-    '    });',
-    '    var sensorContainer = document.getElementById("sensors-list"); sensorContainer.innerHTML = "";',
-    '    var sensors = data.filter(function(e) { return e.entity_id.startsWith("sensor."); });',
-    '    if (sensors.length === 0) { sensorContainer.textContent = "Nessun sensore trovato."; }',
-    '    else {',
-    '      sensors.forEach(function(sensor) {',
-    '        var div = document.createElement("div"); div.className = "light-item";',
-    '        var rb = document.createElement("input"); rb.type = "radio"; rb.name = "selected_sensor"; rb.value = sensor.entity_id; rb.id = sensor.entity_id;',
-    '        if (savedConfig.sensor && savedConfig.sensor === sensor.entity_id) { rb.checked = true; }',
-    '        var lbl = document.createElement("label"); lbl.htmlFor = sensor.entity_id; var unit = sensor.attributes.unit_of_measurement || "";',
-    '        lbl.textContent = (sensor.attributes.friendly_name || sensor.entity_id) + " (" + sensor.state + unit + ")";',
-    '        div.appendChild(rb); div.appendChild(lbl); sensorContainer.appendChild(div);',
-    '      });',
-    '    }',
-    '  })',
-    '  .catch(function(err) { console.error("Errore HA Lights:", err); document.getElementById("lights-list").innerHTML = "Errore di connessione!<br><br>Se il Token è corretto, è un problema <b>CORS</b>.<br>Modifica configuration.yaml di Home Assistant:<br><pre style=\'text-align:left; background:#eee; padding:5px; font-size:12px;\'>http:\\n  cors_allowed_origins:\\n    - \\"*\\"</pre><br>Poi riavvia Home Assistant."; });',
+    'function renderEntities() {',
+    '  var lightsContainer = document.getElementById("lights-list");',
+    '  var sensorsContainer = document.getElementById("sensors-list");',
+    '  if (savedConfig.entitiesError) {',
+    '    var errorText = "Elenco non disponibile: " + savedConfig.entitiesError + ". Verifica URL e token.";',
+    '    lightsContainer.textContent = errorText; sensorsContainer.textContent = errorText; return;',
+    '  }',
+    '  var lights = entities.filter(function(entity) { return entity.id.indexOf("light.") === 0; });',
+    '  lightsContainer.innerHTML = "";',
+    '  if (lights.length === 0) lightsContainer.textContent = "Nessuna luce trovata.";',
+    '  lights.forEach(function(light) {',
+    '    var div = document.createElement("div"); div.className = "light-item";',
+    '    var cb = document.createElement("input"); cb.type = "checkbox"; cb.value = light.id; cb.id = light.id;',
+    '    if (savedConfig.lights && savedConfig.lights.indexOf(light.id) !== -1) cb.checked = true;',
+    '    var lbl = document.createElement("label"); lbl.htmlFor = light.id; lbl.textContent = light.name;',
+    '    div.appendChild(cb); div.appendChild(lbl); lightsContainer.appendChild(div);',
+    '  });',
+    '  var sensors = entities.filter(function(entity) { return entity.id.indexOf("sensor.") === 0; });',
+    '  sensorsContainer.innerHTML = "";',
+    '  if (sensors.length === 0) sensorsContainer.textContent = "Nessun sensore trovato.";',
+    '  sensors.forEach(function(sensor) {',
+    '    var div = document.createElement("div"); div.className = "light-item";',
+    '    var rb = document.createElement("input"); rb.type = "radio"; rb.name = "selected_sensor"; rb.value = sensor.id; rb.id = sensor.id;',
+    '    if (savedConfig.sensor && savedConfig.sensor === sensor.id) rb.checked = true;',
+    '    var lbl = document.createElement("label"); lbl.htmlFor = sensor.id;',
+    '    lbl.textContent = sensor.name + " (" + sensor.state + sensor.unit + ")";',
+    '    div.appendChild(rb); div.appendChild(lbl); sensorsContainer.appendChild(div);',
+    '  });',
     '}',
-    'fetchResources();',
+    'renderEntities();',
     'document.getElementById("sensor-search").addEventListener("input", function() {',
     '  var filter = this.value.toLowerCase();',
     '  var items = document.querySelectorAll("#sensors-list .light-item");',
     '  items.forEach(function(item) { item.style.display = item.textContent.toLowerCase().includes(filter) ? "" : "none"; });',
     '});',
-    'document.getElementById("refresh").addEventListener("click", function() { fetchResources(); });',
     'document.getElementById("save").addEventListener("click", function() {',
     '  var btn = document.getElementById("save"); btn.textContent = "Salvataggio..."; btn.disabled = true;',
     '  var selectedLights = []; document.querySelectorAll("#lights-list input:checked").forEach(function(cb) { selectedLights.push(cb.value); });',
@@ -603,8 +628,13 @@ Pebble.addEventListener('showConfiguration', function(e) {
   dict[KEY_CONFIG_OPEN] = 1;
   Pebble.sendAppMessage(dict, function() {}, function(e) { console.log('Err config open msg'); });
 
-  console.log('Opening config page...');
-  Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(getConfigPage(options)));
+  console.log('Loading entities for config page...');
+  loadConfigEntities(function(entities, error) {
+    options.entities = entities;
+    options.entitiesError = error;
+    console.log('Opening config page...');
+    Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(getConfigPage(options)));
+  });
 });
 
 Pebble.addEventListener('webviewclosed', function(e) {

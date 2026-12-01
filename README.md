@@ -24,12 +24,7 @@ To use all features, add the following to your `configuration.yaml` or create th
 
 2.  **Chat recipients:** Create the Home Assistant to-do list `todo.utenti_chat` and add each recipient as an active item. The app displays each item's summary before composing a message.
 
-3.  **CORS (Important for Configuration):** To allow the Pebble app configuration page to fetch your lights list, you must enable CORS:
-    ```yaml
-    http:
-      cors_allowed_origins:
-        - "*"
-    ```
+3.  **Configuration access:** The app loads the lights and sensor list through PebbleKit JS. No CORS configuration is required in Home Assistant.
 
 ### App Configuration
 1.  Open the app settings within the Pebble mobile app.
@@ -38,7 +33,7 @@ To use all features, add the following to your `configuration.yaml` or create th
 4.  Enter your **Nickname** for the chat.
 5.  Select the **Lights** you want to control and the **Sensor** to display on the home screen.
 
-*Note: If the configuration page fails to load your entities, ensure CORS is correctly configured in Home Assistant (see requirements above).*
+*Note: If the configuration page cannot load your entities, verify the Home Assistant URL and Long-Lived Access Token, then reopen the configuration page.*
 
 ### Controls
 **Main Screen:**
