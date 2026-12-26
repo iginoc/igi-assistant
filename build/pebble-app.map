@@ -1872,7 +1872,7 @@ LOAD /home/igino/.local/share/pebble-sdk/SDKs/4.44/toolchain/arm-none-eabi/bin/.
 .igot.plt       0x0000285c        0x0
  .igot.plt      0x0000285c        0x0 src/c/orologio-hassio.c.49.o
 
-.bss            0x0000285c      0xa70
+.bss            0x0000285c      0xef8
  *(.bss)
  *(.bss.*)
  .bss.s_rounded_val_str.0
@@ -1917,51 +1917,51 @@ LOAD /home/igino/.local/share/pebble-sdk/SDKs/4.44/toolchain/arm-none-eabi/bin/.
  .bss.s_chat_window
                 0x00002c4c        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_display_order
-                0x00002c50       0x28 src/c/orologio-hassio.c.49.o
+                0x00002c50       0x50 src/c/orologio-hassio.c.49.o
  .bss.s_num_lights
-                0x00002c78        0x4 src/c/orologio-hassio.c.49.o
- .bss.s_lights  0x00002c7c      0x460 src/c/orologio-hassio.c.49.o
+                0x00002ca0        0x4 src/c/orologio-hassio.c.49.o
+ .bss.s_lights  0x00002ca4      0x8c0 src/c/orologio-hassio.c.49.o
  .bss.s_auto_close_timer
-                0x000030dc        0x4 src/c/orologio-hassio.c.49.o
+                0x00003564        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_feedback_timer
-                0x000030e0        0x4 src/c/orologio-hassio.c.49.o
+                0x00003568        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_sensor_name_str
-                0x000030e4       0x40 src/c/orologio-hassio.c.49.o
+                0x0000356c       0x40 src/c/orologio-hassio.c.49.o
  .bss.s_sensor_percent
-                0x00003124        0x4 src/c/orologio-hassio.c.49.o
+                0x000035ac        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_chart_layer
-                0x00003128        0x4 src/c/orologio-hassio.c.49.o
+                0x000035b0        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_unit_str
-                0x0000312c       0x10 src/c/orologio-hassio.c.49.o
+                0x000035b4       0x10 src/c/orologio-hassio.c.49.o
  .bss.s_graph_min_str
-                0x0000313c       0x40 src/c/orologio-hassio.c.49.o
+                0x000035c4       0x40 src/c/orologio-hassio.c.49.o
  .bss.s_graph_max_str
-                0x0000317c       0x80 src/c/orologio-hassio.c.49.o
+                0x00003604       0x80 src/c/orologio-hassio.c.49.o
  .bss.s_sensor_name_layer
-                0x000031fc        0x4 src/c/orologio-hassio.c.49.o
+                0x00003684        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_countdown_layer
-                0x00003200        0x4 src/c/orologio-hassio.c.49.o
+                0x00003688        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_history_count
-                0x00003204        0x4 src/c/orologio-hassio.c.49.o
+                0x0000368c        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_history_data
-                0x00003208       0xa0 src/c/orologio-hassio.c.49.o
+                0x00003690       0xa0 src/c/orologio-hassio.c.49.o
  .bss.s_history_visual_min
-                0x000032a8        0x4 src/c/orologio-hassio.c.49.o
+                0x00003730        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_graph_min_layer
-                0x000032ac        0x4 src/c/orologio-hassio.c.49.o
+                0x00003734        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_graph_title_layer
-                0x000032b0        0x4 src/c/orologio-hassio.c.49.o
+                0x00003738        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_graph_layer
-                0x000032b4        0x4 src/c/orologio-hassio.c.49.o
+                0x0000373c        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_graph_window
-                0x000032b8        0x4 src/c/orologio-hassio.c.49.o
+                0x00003740        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_music_window
-                0x000032bc        0x4 src/c/orologio-hassio.c.49.o
+                0x00003744        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_menu_layer
-                0x000032c0        0x4 src/c/orologio-hassio.c.49.o
+                0x00003748        0x4 src/c/orologio-hassio.c.49.o
  .bss.s_menu_window
-                0x000032c4        0x4 src/c/orologio-hassio.c.49.o
- .bss.s_window  0x000032c8        0x4 src/c/orologio-hassio.c.49.o
+                0x0000374c        0x4 src/c/orologio-hassio.c.49.o
+ .bss.s_window  0x00003750        0x4 src/c/orologio-hassio.c.49.o
 
 DISCARD
  libc.a(*)

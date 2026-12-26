@@ -236,7 +236,8 @@ function updateHistory(durationHours = 6) {
 }
 
 function toggleLight(entityId) {
-  fetch(haUrl + "/api/services/light/toggle", {
+  var domain = entityId.split('.')[0]; // light oppure switch
+  fetch(haUrl + "/api/services/" + domain + "/toggle", {
     method: "POST",
     headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" },
     body: JSON.stringify({ "entity_id": entityId })
@@ -510,7 +511,7 @@ function loadConfigEntities(callback) {
   })
   .then(function(data) {
     var entities = data.filter(function(entity) {
-      return entity.entity_id.indexOf('light.') === 0 || entity.entity_id.indexOf('sensor.') === 0;
+      return entity.entity_id.indexOf('light.') === 0 || entity.entity_id.indexOf('switch.') === 0 || entity.entity_id.indexOf('sensor.') === 0;
     }).map(function(entity) {
       var attributes = entity.attributes || {};
       return {
@@ -549,7 +550,7 @@ function getConfigPage(options) {
     '<div style="margin: 20px 0;"><h3>URL Home Assistant</h3><input type="text" id="ha-url" placeholder="Es: http://192.168.1.10:8123" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
     '<div style="margin: 20px 0;"><h3>Token (Long-Lived)</h3><input type="text" id="ha-token" placeholder="Es: eyJhbGci..." style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
     '<div style="margin: 20px 0;"><h3>Il tuo Nickname</h3><input type="text" id="nickname" placeholder="Es: Igino" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"></div>',
-    '<div style="margin: 20px 0;"><h3>Seleziona Luci</h3><div id="lights-list" class="scroll-box">Caricamento luci...</div></div>',
+    '<div style="margin: 20px 0;"><h3>Seleziona Luci e Switch</h3><div id="lights-list" class="scroll-box">Caricamento luci...</div></div>',
     '<div style="margin: 20px 0;"><h3>Seleziona Sensore (Grafico)</h3><input type="text" id="sensor-search" placeholder="Cerca sensore..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"><div id="sensors-list" class="scroll-box">Caricamento sensori...</div></div>',
     '<button id="save" type="button">Salva</button>',
     '</form>',
@@ -566,9 +567,9 @@ function getConfigPage(options) {
     '    var errorText = "Elenco non disponibile: " + savedConfig.entitiesError + ". Verifica URL e token.";',
     '    lightsContainer.textContent = errorText; sensorsContainer.textContent = errorText; return;',
     '  }',
-    '  var lights = entities.filter(function(entity) { return entity.id.indexOf("light.") === 0; });',
+    '  var lights = entities.filter(function(entity) { return entity.id.indexOf("light.") === 0 || entity.id.indexOf("switch.") === 0; });',
     '  lightsContainer.innerHTML = "";',
-    '  if (lights.length === 0) lightsContainer.textContent = "Nessuna luce trovata.";',
+    '  if (lights.length === 0) lightsContainer.textContent = "Nessuna luce o switch trovato.";',
     '  lights.forEach(function(light) {',
     '    var div = document.createElement("div"); div.className = "light-item";',
     '    var cb = document.createElement("input"); cb.type = "checkbox"; cb.value = light.id; cb.id = light.id;',

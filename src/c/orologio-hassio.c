@@ -59,9 +59,9 @@ typedef struct {
   char state[16];
 } Light;
 
-static Light s_lights[10];
+static Light s_lights[20];
 static int s_num_lights = 0;
-static int s_display_order[10]; // Mappa indice menu -> indice s_lights
+static int s_display_order[20]; // Mappa indice menu -> indice s_lights
 
 // --- Chat Window Variables ---
 static Window *s_chat_window;
@@ -876,7 +876,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
 
   if (idx_tuple) {
     int idx = idx_tuple->value->int32;
-    if (idx < 10) {
+    if (idx < 20) {
       Tuple *name_tuple = dict_find(iter, KEY_LIGHT_NAME);
       Tuple *state_tuple = dict_find(iter, KEY_LIGHT_STATE);
       Tuple *entity_tuple = dict_find(iter, KEY_LIGHT_ENTITY);
