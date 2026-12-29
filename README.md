@@ -1,67 +1,70 @@
 # Menu Hassio for Pebble
 
-**Menu Hassio** is a comprehensive control interface for Home Assistant on your Pebble smartwatch. Monitor sensors, control lights, manage music, and chat with your home, all from your wrist with a high-contrast, readable interface.
+A Pebble watchapp to monitor sensors, control lights and switches, and chat through Home Assistant. Lights can also come directly from a Philips Hue bridge or from Shelly devices.
 
-### Key Features
-*   **Sensor Monitoring:** Display a specific sensor (e.g., car battery, power usage) directly on the main screen with a visual gauge and large, readable fonts.
-*   **Historical Graphs:** View a line chart of the selected sensor's data by shaking your wrist. Features dynamic time ranges, hour markers, and peak-preservation sampling to ensure spikes are never missed.
-*   **Light Control:** Quick menu to toggle selected lights on and off.
-*   **Home Assistant Chat:** Choose a recipient and send or receive text messages through Home Assistant (requires `input_text` and a `todo` list). Supports voice dictation (on microphone-enabled models) and customizable canned messages.
-*   **Music Control:** Control active media players (Play/Pause, Volume, Next/Prev Track).
-*   **Universal Compatibility:** High-contrast interface with optimized layouts for all Pebble models, including rectangular (Classic, Time, P2) and circular (Pebble Time Round) displays.
+## Features
 
-### Home Assistant Requirements
-To use all features, add the following to your `configuration.yaml` or create the helpers via UI:
+- **Sensor gauges:** select one or more sensors and cycle through them on the main screen.
+- **History graph:** shake your wrist to see the current sensor's history.
+- **Lights and switches:** one device per full screen, with a different background for on and off. Up to 20 devices in total.
+- **Sources:** Home Assistant (`light.*`, `switch.*`), Philips Hue (local API) and Shelly (Gen1 and Gen2+).
+- **Chat:** one message per screen, with the sender (`da:`) or recipient (`a:`) at the top. Dictation and canned messages. The last 5 messages are kept.
 
-1.  **Chat:** Create an `input_text` entity named `pebble_chat`.
-    ```yaml
-    input_text:
-      pebble_chat:
-        name: Pebble Chat
-        initial: ""
-        max: 255
-    ```
+## Requirements
 
-2.  **Chat recipients:** Create the Home Assistant to-do list `todo.utenti_chat` and add each recipient as an active item. The app displays each item's summary before composing a message.
+- Pebble SDK
+- Home Assistant with a Long-Lived Access Token
+- For the chat: an `input_text.pebble_chat` helper and a to-do list `todo.utenti_chat` with one active item per recipient
 
-3.  **Configuration access:** The app loads the lights and sensor list through PebbleKit JS. No CORS configuration is required in Home Assistant.
+```yaml
+input_text:
+  pebble_chat:
+    name: Pebble Chat
+    max: 255
+```
 
-### App Configuration
-1.  Open the app settings within the Pebble mobile app.
-2.  Enter your Home Assistant **URL** (e.g., `https://your-home.duckdns.org` or local IP if on WiFi).
-3.  Enter a **Long-Lived Access Token** (create one in your HA User Profile -> Long-Lived Access Tokens).
-4.  Enter your **Nickname** for the chat.
-5.  Select the **Lights** you want to control and the **Sensor** to display on the home screen.
+## Build and install
 
-*Note: If the configuration page cannot load your entities, verify the Home Assistant URL and Long-Lived Access Token, then reopen the configuration page.*
+```bash
+pebble build
+pebble install --phone PHONE_IP
+pebble logs --phone PHONE_IP
+```
 
-### Controls
-**Main Screen:**
-*   **UP:** Open Music Control.
-*   **SELECT:** Open Lights Menu.
-*   **DOWN:** Open Chat.
-*   **SHAKE (Wrist):** Open the historical graph for the current sensor.
+## Configuration
 
-**Lights Menu:**
-*   **UP/DOWN:** Scroll through lights.
-*   **SELECT:** Toggle On/Off.
-*   **SHAKE (Wrist):** Toggle the currently selected light.
+Open the app settings in the Pebble mobile app.
 
-**Chat:**
-*   **UP/DOWN:** Scroll through message history.
-*   **SELECT:** Choose a recipient, then open dictation or canned messages.
+1. Enter the Home Assistant URL, the access token and your chat nickname.
+2. Select lights, switches and sensors (both lists can be searched).
+3. Save.
 
-**Music:**
-*   **UP/DOWN (Click):** Previous / Next Track.
-*   **UP/DOWN (Long Press):** Volume Up / Down.
-*   **SELECT:** Play / Pause.
+**Philips Hue:** enter the bridge IP (or leave it empty for automatic discovery), tap *Associa bridge Hue* and press the bridge button within 30 seconds. Then reopen the settings. The bridge must accept plain HTTP: if it answers `403 HTTP access is blocked`, enable unsecured connections in the Hue app. With HTTP, the API key travels unencrypted on your network.
 
-**Historical Graph:**
-*   **UP:** Increase time range (e.g., 6h -> 12h -> 18h...).
-*   **DOWN:** Decrease time range (minimum 6h).
-*   **Visuals:** Global Max/Min with decimal precision and red vertical markers for every hour.
+**Shelly:** enter one or more IP addresses separated by commas, save, then reopen the settings. Password-protected devices are not supported.
+
+## Controls
+
+| Screen | Button | Action |
+|---|---|---|
+| Main | Up | Next sensor |
+| Main | Select | Lights and switches |
+| Main | Down | Chat |
+| Main | Shake | History graph |
+| Lights | Up / Down | Previous / next device |
+| Lights | Select or shake | Toggle |
+| Chat | Up / Down | Scroll, then previous / next message |
+| Chat | Select | Choose recipient and write |
+| Graph | Up / Down | Longer / shorter time range (6 h steps) |
+
+The app closes automatically after a short period of inactivity on the main screen.
+
+## Notes
+
+- Accented letters in chat are shown with an apostrophe (`è` becomes `e'`) because of the large system font.
+- The phone must be able to reach Home Assistant, the Hue bridge and the Shelly devices.
 
 ---
 
-**Author:** Igino
+**Author:** Igino  
 **License:** MIT

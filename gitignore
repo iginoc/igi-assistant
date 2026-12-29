@@ -1,0 +1,27 @@
+# Compilazione Pebble
+build/
+*.pbw
+.waf*
+.lock-waf*
+*.pyc
+__pycache__/
+
+# Dipendenze JS
+node_modules/
+npm-debug.log*
+
+# Screenshot di prova (pebble screenshot)
+pebble_screenshot_*.png
+
+# Credenziali e file locali
+.env
+*.local
+
+# Sistema ed editor
+.DS_Store
+Thumbs.db
+._*
+*~
+*.swp
+.vscode/
+.idea/
