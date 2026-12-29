@@ -109,9 +109,8 @@
 	var KEY_CHAT_ACTIVE = 9;
 	var KEY_SEND_CHAT = 10;
 	var KEY_NICKNAME = 11;
-	var KEY_LAUNCH_APP = 12;
-	var KEY_MUSIC_TITLE = 13;
 	var KEY_CONFIG_OPEN = 14;
+	var KEY_SENSOR_STEP = 22; // +1 / -1 dall'orologio
 	var KEY_GET_HISTORY = 15;
 	var KEY_HISTORY_DATA = 16; // Dati campionati per il grafico
 	var KEY_GLOBAL_MAX = 17;   // Valore massimo assoluto del periodo
@@ -473,8 +472,31 @@
 	  });
 	}
 	
+	// --- Sensori selezionati ---
+	function selectedSensors() {
+	  var list = JSON.parse(localStorage.getItem('pebble_sensors_config') || '[]');
+	  if (list.length) return list;
+	  // Compatibilita' con la vecchia configurazione a sensore singolo
+	  return [localStorage.getItem('pebble_sensor_config') || "sensor.auto_batteria_stimata"];
+	}
+	
+	function sensorIndex() {
+	  var i = parseInt(localStorage.getItem('pebble_sensor_index') || '0', 10);
+	  return i >= 0 && i < selectedSensors().length ? i : 0;
+	}
+	
+	function currentSensor() {
+	  return selectedSensors()[sensorIndex()];
+	}
+	
+	function stepSensor(step) {
+	  var count = selectedSensors().length;
+	  localStorage.setItem('pebble_sensor_index', String((sensorIndex() + step + count) % count));
+	  updateSensor();
+	}
+	
 	function updateSensor() {
-	  var sensorEntity = localStorage.getItem('pebble_sensor_config') || "sensor.auto_batteria_stimata";
+	  var sensorEntity = currentSensor();
 	  fetch(haUrl + "/api/states/" + sensorEntity, {
 	    headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" }
 	  })
@@ -489,6 +511,8 @@
 	    var stateWithValue = data.state;
 	    var unit = data.attributes.unit_of_measurement || "";
 	    var friendlyName = data.attributes.friendly_name || "";
+	    // Nel frattempo l'utente ha cambiato sensore: ignora la risposta vecchia
+	    if (sensorEntity !== currentSensor()) return;
 	    if (unit) {
 	      stateWithValue += " " + unit;
 	    }
@@ -508,7 +532,7 @@
 	}
 	
 	function updateHistory(durationHours = 6) {
-	  var sensorEntity = localStorage.getItem('pebble_sensor_config') || "sensor.auto_batteria_stimata";
+	  var sensorEntity = currentSensor();
 	  var now = new Date();
 	
 	  var end_time_ms = now.getTime();
@@ -714,94 +738,6 @@
 	  .catch(err => console.log("Error sending chat: " + err));
 	}
 	
-	function getActiveMediaPlayer(callback) {
-	  fetch(haUrl + "/api/states", {
-	    headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" }
-	  })
-	  .then(response => response.json())
-	  .then(data => {
-	    var found = null;
-	    // 1. Cerca player in riproduzione
-	    for (var i = 0; i < data.length; i++) {
-	      if (data[i].entity_id.startsWith("media_player.") && data[i].state === 'playing') {
-	        found = data[i].entity_id;
-	        break;
-	      }
-	    }
-	    // 2. Se non trovato, cerca il primo disponibile (non unavailable/off)
-	    if (!found) {
-	      for (var i = 0; i < data.length; i++) {
-	        if (data[i].entity_id.startsWith("media_player.") && 
-	            ['unavailable', 'off', 'idle'].indexOf(data[i].state) === -1) {
-	          found = data[i].entity_id;
-	          break;
-	        }
-	      }
-	    }
-	    // 3. Fallback sull'ultimo trovato
-	    if (!found) {
-	       for (var i = 0; i < data.length; i++) {
-	        if (data[i].entity_id.startsWith("media_player.")) {
-	          found = data[i].entity_id;
-	          break;
-	        }
-	      }
-	    }
-	    
-	    if (found) callback(found);
-	    else console.log("No media player found.");
-	  })
-	  .catch(err => console.log("Error finding media player: " + err));
-	}
-	
-	function updateMusicInfo() {
-	  getActiveMediaPlayer(function(entityId) {
-	    fetch(haUrl + "/api/states/" + entityId, {
-	      headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" }
-	    })
-	    .then(response => response.json())
-	    .then(data => {
-	      var title = data.attributes.media_title || data.attributes.friendly_name || "No Title";
-	      var artist = data.attributes.media_artist || "";
-	      var text = title;
-	      if (artist) text += "\n" + artist;
-	      
-	      var dict = {};
-	      dict[KEY_MUSIC_TITLE] = text;
-	      
-	      Pebble.sendAppMessage(dict, function() {
-	        console.log('Sent music title: ' + text);
-	      }, function(e) {
-	        console.log('Error sending music title: ' + JSON.stringify(e));
-	      });
-	    })
-	    .catch(err => console.log("Error fetching music info: " + err));
-	  });
-	}
-	
-	function controlMusic(command) {
-	  var service = "";
-	  if (command === 'music_play_pause') service = "media_play_pause";
-	  else if (command === 'music_next') service = "media_next_track";
-	  else if (command === 'music_prev') service = "media_previous_track";
-	  else if (command === 'volume_up') service = "volume_up";
-	  else if (command === 'volume_down') service = "volume_down";
-	  
-	  if (service) {
-	    getActiveMediaPlayer(function(entityId) {
-	      fetch(haUrl + "/api/services/media_player/" + service, {
-	        method: "POST",
-	        headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" },
-	        body: JSON.stringify({ "entity_id": entityId })
-	      })
-	      .then(() => {
-	        console.log("Sent music command " + service + " to " + entityId);
-	        setTimeout(updateMusicInfo, 1000);
-	      })
-	      .catch(err => console.log("Error sending music command: " + err));
-	    });
-	  }
-	}
 	
 	Pebble.addEventListener('ready', function(e) {
 	  console.log('PebbleKit JS ready!');
@@ -841,16 +777,8 @@
 	    sendChat(dict[KEY_SEND_CHAT]);
 	  }
 	
-	  if (dict[KEY_LAUNCH_APP]) {
-	    var cmd = dict[KEY_LAUNCH_APP];
-	    if (cmd === 'open_music') {
-	      console.log("Opening built-in Pebble Music App");
-	      Pebble.openURL('pebble://app/130dd025-420a-5c9f-b02e-692d47923e90');
-	    } else if (cmd === 'get_music_info') {
-	      updateMusicInfo();
-	    } else {
-	      controlMusic(cmd);
-	    }
+	  if (dict[KEY_SENSOR_STEP]) {
+	    stepSensor(dict[KEY_SENSOR_STEP]);
 	  }
 	
 	  if (dict[KEY_GET_HISTORY]) {
@@ -928,7 +856,7 @@
 	    '</div>',
 	    '<div style="margin: 20px 0;"><h3>Il tuo Nickname</h3><input type="text" id="nickname" placeholder="Es: Igino" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"></div>',
 	    '<div style="margin: 20px 0;"><h3>Seleziona Luci e Switch</h3><input type="text" id="light-search" placeholder="Cerca luce o switch..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"><div id="lights-list" class="scroll-box">Caricamento luci...</div></div>',
-	    '<div style="margin: 20px 0;"><h3>Seleziona Sensore (Grafico)</h3><input type="text" id="sensor-search" placeholder="Cerca sensore..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"><div id="sensors-list" class="scroll-box">Caricamento sensori...</div></div>',
+	    '<div style="margin: 20px 0;"><h3>Seleziona Sensori (Grafico)</h3><input type="text" id="sensor-search" placeholder="Cerca sensore..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"><div id="sensors-list" class="scroll-box">Caricamento sensori...</div></div>',
 	    '<button id="save" type="button">Salva</button>',
 	    '</form>',
 	    '<script>',
@@ -962,8 +890,8 @@
 	    '  if (sensors.length === 0) sensorsContainer.textContent = "Nessun sensore trovato.";',
 	    '  sensors.forEach(function(sensor) {',
 	    '    var div = document.createElement("div"); div.className = "light-item";',
-	    '    var rb = document.createElement("input"); rb.type = "radio"; rb.name = "selected_sensor"; rb.value = sensor.id; rb.id = sensor.id;',
-	    '    if (savedConfig.sensor && savedConfig.sensor === sensor.id) rb.checked = true;',
+	    '    var rb = document.createElement("input"); rb.type = "checkbox"; rb.name = "selected_sensor"; rb.value = sensor.id; rb.id = sensor.id;',
+	    '    if ((savedConfig.sensors || []).indexOf(sensor.id) !== -1) rb.checked = true;',
 	    '    var lbl = document.createElement("label"); lbl.htmlFor = sensor.id;',
 	    '    lbl.textContent = sensor.name + " (" + sensor.state + sensor.unit + ")";',
 	    '    div.appendChild(rb); div.appendChild(lbl); sensorsContainer.appendChild(div);',
@@ -987,14 +915,15 @@
 	    'function save(hueAction) {',
 	    '  var btn = document.getElementById("save"); btn.textContent = "Salvataggio..."; btn.disabled = true;',
 	    '  var selectedLights = []; document.querySelectorAll("#lights-list input:checked").forEach(function(cb) { selectedLights.push(cb.value); });',
-	    '  var selectedSensor = document.querySelector("input[name=\'selected_sensor\']:checked"); var sensorVal = selectedSensor ? selectedSensor.value : null;',
+	    '  var selectedSensors = []; document.querySelectorAll("#sensors-list input:checked").forEach(function(cb) { selectedSensors.push(cb.value); });',
+	    '  if (savedConfig.entitiesError) selectedSensors = savedConfig.sensors || [];',
 	    '  var nickname = document.getElementById("nickname").value; var urlVal = document.getElementById("ha-url").value.trim(); if(urlVal && !urlVal.startsWith("http")) urlVal = "http://" + urlVal; urlVal = urlVal.replace(/\\/+$/, ""); var tokenVal = document.getElementById("ha-token").value.trim();',
 	    '  (savedConfig.lights || []).forEach(function(id) {',
 	    '    var sourceFailed = id.indexOf("hue:") === 0 ? savedConfig.hueError : savedConfig.entitiesError;',
 	    '    if (id.indexOf("shelly:") === 0) sourceFailed = (savedConfig.shellyFailed || []).some(function(h) { return id.indexOf("shelly:" + h + ":") === 0; });',
 	    '    if (sourceFailed && selectedLights.indexOf(id) === -1) selectedLights.push(id);',
 	    '  });',
-	    '  var config = { "lights": selectedLights, "sensor": sensorVal, "nickname": nickname, "haUrl": urlVal, "haToken": tokenVal, "shellyIps": document.getElementById("shelly-ips").value.trim(), "hueAction": hueAction, "hueIp": document.getElementById("hue-ip").value.trim() };',
+	    '  var config = { "lights": selectedLights, "sensors": selectedSensors, "nickname": nickname, "haUrl": urlVal, "haToken": tokenVal, "shellyIps": document.getElementById("shelly-ips").value.trim(), "hueAction": hueAction, "hueIp": document.getElementById("hue-ip").value.trim() };',
 	    '  window.location.href = "pebblejs://close#" + encodeURIComponent(JSON.stringify(config));',
 	    '}',
 	    'document.getElementById("save").addEventListener("click", function() { save(null); });',
@@ -1009,13 +938,13 @@
 	
 	Pebble.addEventListener('showConfiguration', function(e) {
 	  var lights = JSON.parse(localStorage.getItem('pebble_lights_config') || '[]');
-	  var sensor = localStorage.getItem('pebble_sensor_config');
+	  var sensors = selectedSensors();
 	  var nickname = localStorage.getItem('pebble_nickname');
 	  var haUrlConfig = localStorage.getItem('pebble_ha_url');
 	  var haTokenConfig = localStorage.getItem('pebble_ha_token');
 	  var options = {
 	    lights: lights,
-	    sensor: sensor,
+	    sensors: sensors,
 	    nickname: nickname,
 	    haUrl: haUrlConfig,
 	    haToken: haTokenConfig
@@ -1083,8 +1012,11 @@
 	    if (config.lights) {
 	      localStorage.setItem('pebble_lights_config', JSON.stringify(config.lights));
 	    }
-	    if (config.sensor) {
-	      localStorage.setItem('pebble_sensor_config', config.sensor);
+	    if (config.sensors) {
+	      localStorage.setItem('pebble_sensors_config', JSON.stringify(config.sensors));
+	      if (!config.sensors.length) localStorage.removeItem('pebble_sensor_config');
+	      localStorage.setItem('pebble_sensor_index', '0');
+	      updateSensor();
 	    }
 	    if (config.nickname) {
 	      localStorage.setItem('pebble_nickname', config.nickname);

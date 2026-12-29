@@ -8,12 +8,11 @@
 #define KEY_TOGGLE_LIGHT 5
 #define KEY_SENSOR_UNIT 6
 #define KEY_SENSOR_NAME 7
+#define KEY_SENSOR_STEP 22
 #define KEY_CHAT_TEXT 8
 #define KEY_CHAT_ACTIVE 9
 #define KEY_SEND_CHAT 10
 #define KEY_NICKNAME 11
-#define KEY_LAUNCH_APP 12
-#define KEY_MUSIC_TITLE 13
 #define KEY_CONFIG_OPEN 14
 #define KEY_GET_HISTORY 15
 #define KEY_HISTORY_DATA 16 // Dati campionati per il grafico
@@ -29,7 +28,6 @@ static TextLayer *s_light_name_layer;
 static TextLayer *s_light_state_layer;
 static TextLayer *s_light_index_layer;
 static int s_current_light_index = 0;
-static Window *s_music_window;
 static Window *s_graph_window;
 static Layer *s_graph_layer;
 static TextLayer *s_graph_title_layer; // Combined MAX/MIN value
@@ -72,7 +70,7 @@ static ScrollLayer *s_chat_scroll_layer;
 static GRect s_chat_bounds;
 #define MAX_CHAT_MESSAGES 5
 #define CHAT_FOOTER_H 22
-#define CHAT_HEADER_H PBL_IF_ROUND_ELSE(58, 50)
+#define CHAT_HEADER_H PBL_IF_ROUND_ELSE(46, 38)
 // Stesso font per intestazione e messaggi (ha anche le lettere accentate)
 // Stesso font del nome di luci e switch
 #define CHAT_FONT_KEY FONT_KEY_BITHAM_42_BOLD
@@ -484,11 +482,11 @@ static void chat_window_load(Window *window) {
   text_layer_set_text_alignment(s_chat_position_layer, GTextAlignmentCenter);
 
   // Intestazione in alto: mittente o destinatario
-  s_chat_header_layer = text_layer_create(GRect(PBL_IF_ROUND_ELSE(30, 4), PBL_IF_ROUND_ELSE(6, -4),
-      s_chat_bounds.size.w - 2 * PBL_IF_ROUND_ELSE(30, 4), 50));
+  s_chat_header_layer = text_layer_create(GRect(PBL_IF_ROUND_ELSE(30, 4), PBL_IF_ROUND_ELSE(8, 0),
+      s_chat_bounds.size.w - 2 * PBL_IF_ROUND_ELSE(30, 4), 36));
   text_layer_set_background_color(s_chat_header_layer, GColorClear);
   text_layer_set_text_color(s_chat_header_layer, GColorBlack);
-  text_layer_set_font(s_chat_header_layer, fonts_get_system_font(CHAT_FONT_KEY));
+  text_layer_set_font(s_chat_header_layer, fonts_get_system_font(FONT_KEY_BITHAM_30_BLACK));
   text_layer_set_text_alignment(s_chat_header_layer, GTextAlignmentCenter);
   text_layer_set_overflow_mode(s_chat_header_layer, GTextOverflowModeTrailingEllipsis);
 
@@ -540,97 +538,6 @@ static void chat_window_unload(Window *window) {
   scroll_layer_destroy(s_chat_scroll_layer);
   s_chat_scroll_layer = NULL;
 }
-
-// --- Music Window ---
-static TextLayer *s_music_layer;
-static TextLayer *s_music_title_layer;
-static char s_music_title_str[64] = "Media Player";
-
-static void music_send_command(char *cmd) {
-  DictionaryIterator *iter;
-  if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
-    dict_write_cstring(iter, KEY_LAUNCH_APP, cmd);
-    app_message_outbox_send();
-    vibes_short_pulse();
-  } else {
-    APP_LOG(APP_LOG_LEVEL_ERROR, "Music command failed: outbox busy");
-  }
-}
-
-static void music_up_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
-  music_send_command("music_prev");
-}
-
-static void music_select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
-  music_send_command("music_play_pause");
-}
-
-static void music_down_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
-  music_send_command("music_next");
-}
-
-static void music_up_long_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
-  music_send_command("volume_up");
-}
-
-static void music_down_long_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
-  music_send_command("volume_down");
-}
-
-static void music_click_config_provider(void *context) {
-  window_single_click_subscribe(BUTTON_ID_UP, music_up_click_handler);
-  window_single_click_subscribe(BUTTON_ID_SELECT, music_select_click_handler);
-  window_single_click_subscribe(BUTTON_ID_DOWN, music_down_click_handler);
-  window_long_click_subscribe(BUTTON_ID_UP, 500, music_up_long_click_handler, NULL);
-  window_long_click_subscribe(BUTTON_ID_DOWN, 500, music_down_long_click_handler, NULL);
-}
-
-// Wrapper per il callback del timer che rispetta la firma corretta
-static void music_timer_callback(void *data) {
-  music_send_command((char*)data);
-}
-
-static void music_window_load(Window *window) {
-  Layer *window_layer = window_get_root_layer(window);
-  GRect bounds = layer_get_bounds(window_layer);
-
-  // Layer Titolo (in alto)
-  s_music_title_layer = text_layer_create(GRect(0, 0, bounds.size.w, 80));
-  text_layer_set_text(s_music_title_layer, s_music_title_str);
-  text_layer_set_text_alignment(s_music_title_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_music_title_layer, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
-  text_layer_set_background_color(s_music_title_layer, GColorBlack);
-  text_layer_set_text_color(s_music_title_layer, GColorWhite);
-  text_layer_set_overflow_mode(s_music_title_layer, GTextOverflowModeWordWrap);
-  layer_add_child(window_layer, text_layer_get_layer(s_music_title_layer));
-
-  // Layer Controlli (in basso)
-  s_music_layer = text_layer_create(GRect(0, 80, bounds.size.w, bounds.size.h - (PBL_IF_ROUND_ELSE(100, 80))));
-  text_layer_set_text(s_music_layer, "UP: < / Vol+\nSEL: Play/Pause\nDOWN: > / Vol-");
-  text_layer_set_text_alignment(s_music_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_music_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
-  text_layer_set_background_color(s_music_layer, GColorBlack);
-  text_layer_set_text_color(s_music_layer, GColorWhite);
-  layer_add_child(window_layer, text_layer_get_layer(s_music_layer));
-  
-  window_set_click_config_provider(window, music_click_config_provider);
-
-  // Richiedi aggiornamento stato musica all'apertura
-  app_timer_register(1500, music_timer_callback, "get_music_info");
-}
-
-static void music_window_unload(Window *window) {
-  text_layer_destroy(s_music_layer);
-  s_music_layer = NULL;
-  text_layer_destroy(s_music_title_layer);
-  s_music_title_layer = NULL;
-}
-// -----------------------------
 
 static void chart_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
@@ -1040,7 +947,6 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
   Tuple *unit_tuple = dict_find(iter, KEY_SENSOR_UNIT);
   Tuple *chat_tuple = dict_find(iter, KEY_CHAT_TEXT);
   Tuple *nick_tuple = dict_find(iter, KEY_NICKNAME);
-  Tuple *music_title_tuple = dict_find(iter, KEY_MUSIC_TITLE);
   Tuple *config_open_tuple = dict_find(iter, KEY_CONFIG_OPEN);
   Tuple *history_tuple = dict_find(iter, KEY_HISTORY_DATA);
   Tuple *global_max_tuple = dict_find(iter, KEY_GLOBAL_MAX); // Nuovo
@@ -1105,12 +1011,6 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
     }
   }
 
-  if (music_title_tuple) {
-    snprintf(s_music_title_str, sizeof(s_music_title_str), "%s", music_title_tuple->value->cstring);
-    if (s_music_title_layer) {
-      text_layer_set_text(s_music_title_layer, s_music_title_str);
-    }
-  }
 
   if (config_open_tuple) {
     if (config_open_tuple->value->int32 == 1) {
@@ -1262,16 +1162,14 @@ static void auto_close_callback(void *data) {
   window_stack_pop_all(true);
 }
 
+// Su: mostra il sensore successivo
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
   reset_auto_close_timer();
-  if (!s_music_window) {
-    s_music_window = window_create();
-    window_set_window_handlers(s_music_window, (WindowHandlers) {
-      .load = music_window_load,
-      .unload = music_window_unload,
-    });
-  }
-  window_stack_push(s_music_window, true);
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK) return;
+  dict_write_int32(iter, KEY_SENSOR_STEP, 1);
+  app_message_outbox_send();
+  text_layer_set_text(s_countdown_layer, "...");
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -1317,7 +1215,9 @@ static void prv_window_load(Window *window) {
   layer_add_child(window_layer, s_chart_layer);
 
   // Layer Sensore (Sotto il grafico, al centro)
-  s_countdown_layer = text_layer_create(GRect(0, bounds.size.h / 2, bounds.size.w, 40));
+  // Valore alzato per lasciare spazio alle due righe del nome
+  s_countdown_layer = text_layer_create(GRect(0,
+      PBL_IF_ROUND_ELSE(bounds.size.h / 2 - 2, bounds.size.h - 100), bounds.size.w, 40));
   text_layer_set_background_color(s_countdown_layer, GColorClear);
   text_layer_set_text_color(s_countdown_layer, GColorBlack);
   text_layer_set_font(s_countdown_layer, fonts_get_system_font(PBL_IF_ROUND_ELSE(FONT_KEY_GOTHIC_28_BOLD, FONT_KEY_BITHAM_30_BLACK)));
@@ -1325,10 +1225,13 @@ static void prv_window_load(Window *window) {
   layer_add_child(window_layer, text_layer_get_layer(s_countdown_layer));
   
   // Layer Nome Sensore (In basso)
-  s_sensor_name_layer = text_layer_create(GRect(0, (bounds.size.h / 2) + 40, bounds.size.w, 20));
+  s_sensor_name_layer = text_layer_create(GRect(PBL_IF_ROUND_ELSE(22, 0),
+      PBL_IF_ROUND_ELSE(bounds.size.h / 2 + 24, bounds.size.h - 64),
+      bounds.size.w - PBL_IF_ROUND_ELSE(44, 0), 62));
+  text_layer_set_overflow_mode(s_sensor_name_layer, GTextOverflowModeTrailingEllipsis);
   text_layer_set_background_color(s_sensor_name_layer, GColorClear);
   text_layer_set_text_color(s_sensor_name_layer, GColorBlack);
-  text_layer_set_font(s_sensor_name_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
+  text_layer_set_font(s_sensor_name_layer, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD));
   text_layer_set_text_alignment(s_sensor_name_layer, GTextAlignmentCenter);
   layer_add_child(window_layer, text_layer_get_layer(s_sensor_name_layer));
 
@@ -1444,7 +1347,6 @@ static void prv_deinit(void) {
   if (s_menu_window) window_destroy(s_menu_window);
   if (s_chat_window) window_destroy(s_chat_window);
   if (s_canned_window) window_destroy(s_canned_window);
-  if (s_music_window) window_destroy(s_music_window);
   if (s_graph_window) window_destroy(s_graph_window);
   accel_tap_service_unsubscribe();
 }
