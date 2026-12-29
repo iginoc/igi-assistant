@@ -1,5 +1,5 @@
 {
-    "displayName": "Menu Hassio",
+    "displayName": "igi-assistant",
     "uuid": "9050790d-9d97-46ec-85dd-c0f776d02eea",
     "sdkVersion": "3",
     "enableMultiJS": true,
@@ -62,11 +62,11 @@
             }
         ]
     },
-    "name": "menu-hassio",
-    "shortName": "Menu Hassio",
-    "longName": "Menu Hassio",
-    "versionLabel": "1.4.1",
-    "companyName": "Igino",
+    "name": "igi-assistant",
+    "shortName": "igi-assistant",
+    "longName": "igi-assistant",
+    "versionLabel": "1.5.1",
+    "companyName": "iginoc",
     "manifestVersion": 2,
     "appKeys": {
         "targetDate": 10000

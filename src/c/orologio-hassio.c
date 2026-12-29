@@ -25,7 +25,10 @@
  
 static Window *s_window;
 static Window *s_menu_window;
-static MenuLayer *s_menu_layer;
+static TextLayer *s_light_name_layer;
+static TextLayer *s_light_state_layer;
+static TextLayer *s_light_index_layer;
+static int s_current_light_index = 0;
 static Window *s_music_window;
 static Window *s_graph_window;
 static Layer *s_graph_layer;
@@ -52,6 +55,7 @@ static char s_sensor_name_str[64] = "";
 
 static AppTimer *s_feedback_timer;
 static AppTimer *s_auto_close_timer;
+static AppTimer *s_gauge_anim_timer;
 
 typedef struct {
   char name[32];
@@ -61,17 +65,25 @@ typedef struct {
 
 static Light s_lights[20];
 static int s_num_lights = 0;
-static int s_display_order[20]; // Mappa indice menu -> indice s_lights
 
 // --- Chat Window Variables ---
 static Window *s_chat_window;
 static ScrollLayer *s_chat_scroll_layer;
 static GRect s_chat_bounds;
-#define MAX_CHAT_LAYERS 5
-static TextLayer *s_chat_layers[MAX_CHAT_LAYERS];
-static char *s_chat_texts[MAX_CHAT_LAYERS];
-static int s_chat_layer_count = 0;
-static int s_chat_content_height = 0;
+#define MAX_CHAT_MESSAGES 5
+#define CHAT_FOOTER_H 22
+#define CHAT_HEADER_H PBL_IF_ROUND_ELSE(58, 50)
+// Stesso font per intestazione e messaggi (ha anche le lettere accentate)
+// Stesso font del nome di luci e switch
+#define CHAT_FONT_KEY FONT_KEY_BITHAM_42_BOLD
+static TextLayer *s_chat_header_layer;
+static TextLayer *s_chat_text_layer;
+static TextLayer *s_chat_position_layer;
+static char *s_chat_texts[MAX_CHAT_MESSAGES];
+static GColor s_chat_colors[MAX_CHAT_MESSAGES];
+static char s_chat_info[MAX_CHAT_MESSAGES][40]; // "da:mittente" oppure "a:destinatario"
+static int s_chat_count = 0;
+static int s_chat_index = 0;
 #define MAX_CHAT_USERS 10
 static char s_chat_users[MAX_CHAT_USERS][32];
 static int s_chat_user_count = 0;
@@ -137,93 +149,149 @@ static GColor get_color_for_nickname(char *text) {
   return GColorWhite; // Colore di default se non trova nickname
 }
 
+// Mostra un solo messaggio a pieno schermo; at_end parte dal fondo del testo
+static void show_chat_message(int index, bool at_end) {
+  if (!s_chat_scroll_layer) return;
+
+  const char *text = "Nessun messaggio";
+  GColor color = GColorWhite;
+  if (s_chat_count > 0) {
+    s_chat_index = index;
+    text = s_chat_texts[index];
+    color = s_chat_colors[index];
+  }
+
+  GRect view = layer_get_frame(scroll_layer_get_layer(s_chat_scroll_layer));
+  int margin = PBL_IF_ROUND_ELSE(20, 4);
+  int width = view.size.w - 2 * margin;
+  GRect box = GRect(0, 0, width, 2000);
+
+  GFont font = fonts_get_system_font(CHAT_FONT_KEY);
+  GSize size = graphics_text_layout_get_content_size(text, font, box,
+      GTextOverflowModeWordWrap, GTextAlignmentCenter);
+
+  // Centrato se ci sta, altrimenti parte dall'alto e si scorre
+  int text_h = size.h + 14; // spazio per le discendenti
+  int y = text_h < view.size.h ? (view.size.h - text_h) / 2 : PBL_IF_ROUND_ELSE(20, 0);
+  int content_h = text_h < view.size.h ? view.size.h : text_h + 2 * y;
+
+  window_set_background_color(s_chat_window, color);
+  text_layer_set_font(s_chat_text_layer, font);
+  text_layer_set_text(s_chat_text_layer, text);
+  layer_set_frame(text_layer_get_layer(s_chat_text_layer), GRect(margin, y, width, text_h));
+  scroll_layer_set_content_size(s_chat_scroll_layer, GSize(view.size.w, content_h));
+  scroll_layer_set_content_offset(s_chat_scroll_layer,
+      GPoint(0, at_end ? view.size.h - content_h : 0), false);
+
+  static char position[16];
+  if (s_chat_count > 0) {
+    snprintf(position, sizeof(position), "%d/%d", s_chat_index + 1, s_chat_count);
+  } else {
+    position[0] = '\0';
+  }
+  text_layer_set_text(s_chat_position_layer, position);
+  text_layer_set_text(s_chat_header_layer, s_chat_count > 0 ? s_chat_info[s_chat_index] : "");
+}
+
+// Il Bitham non ha le lettere accentate: "è" diventa "e'" (maiuscole e minuscole invariate)
+static void replace_accents(char *text) {
+  static const unsigned char codes[] = {
+    0xA0, 0xA1, 0xA8, 0xA9, 0xAC, 0xAD, 0xB2, 0xB3, 0xB9, 0xBA,
+    0x80, 0x81, 0x88, 0x89, 0x8C, 0x8D, 0x92, 0x93, 0x99, 0x9A };
+  static const char letters[] = "aaeeiioouuAAEEIIOOUU";
+  unsigned char *in = (unsigned char *)text;
+  char *out = text;
+  while (*in) {
+    if (in[0] == 0xC3 && in[1]) {
+      const unsigned char *found = memchr(codes, in[1], sizeof(codes));
+      if (found) {
+        *out++ = letters[found - codes];
+        *out++ = '\'';
+        in += 2;
+        continue;
+      }
+    }
+    if (in[0] == 0xE2 && in[1] == 0x80 && (in[2] == 0x98 || in[2] == 0x99)) {
+      *out++ = '\''; // apostrofo tipografico
+      in += 3;
+      continue;
+    }
+    *out++ = (char)*in++;
+  }
+  *out = '\0';
+}
+
 static void add_chat_message(char *new_text) {
   if (!s_chat_scroll_layer) return;
 
   char own_user_prefix[34];
   snprintf(own_user_prefix, sizeof(own_user_prefix), "(%s)", s_pebble_nickname);
-  size_t own_user_prefix_len = strlen(own_user_prefix);
-  if (strncmp(new_text, own_user_prefix, own_user_prefix_len) != 0) return;
+  size_t prefix_len = strlen(own_user_prefix);
+  char nickname_suffix[36];
+  snprintf(nickname_suffix, sizeof(nickname_suffix), "(%s)", s_pebble_nickname);
+  size_t suffix_len = strlen(nickname_suffix);
+  size_t new_len = strlen(new_text);
 
-  bool is_me = false;
-  char *text_to_show = new_text + own_user_prefix_len;
-  if (*text_to_show == ' ') text_to_show++;
-  size_t len = strlen(text_to_show);
+  // Formato: "(destinatario) testo (mittente)"
+  bool for_me = strncmp(new_text, own_user_prefix, prefix_len) == 0;
+  bool from_me = new_len >= suffix_len && strcmp(new_text + new_len - suffix_len, nickname_suffix) == 0;
+  if (!for_me && !from_me) return;
 
-  // Se abbiamo raggiunto il limite, rimuovi il messaggio più vecchio
-  if (s_chat_layer_count >= MAX_CHAT_LAYERS) {
-    // Recupera l'altezza del primo messaggio per shiftare gli altri
-    GRect frame = layer_get_frame(text_layer_get_layer(s_chat_layers[0]));
-    int shift_amount = frame.size.h;
-
-    // Distruggi il layer e libera la memoria del testo
-    text_layer_destroy(s_chat_layers[0]);
-    free(s_chat_texts[0]);
-
-    // Shifta gli array
-    for (int i = 0; i < s_chat_layer_count - 1; i++) {
-      s_chat_layers[i] = s_chat_layers[i+1];
-      s_chat_texts[i] = s_chat_texts[i+1];
-      
-      // Sposta visivamente il layer verso l'alto
-      GRect f = layer_get_frame(text_layer_get_layer(s_chat_layers[i]));
-      f.origin.y -= shift_amount;
-      layer_set_frame(text_layer_get_layer(s_chat_layers[i]), f);
+  char *body = new_text;
+  char *body_end = new_text + new_len;
+  // Ignora spazi e a capo dopo l'ultima parentesi
+  while (body_end > new_text && (body_end[-1] == ' ' || body_end[-1] == '\n' || body_end[-1] == '\r')) body_end--;
+  char info[40] = "";
+  if (for_me) {
+    // In arrivo: il mittente e' tra parentesi in fondo
+    body += prefix_len;
+    char *open = strrchr(body, '(');
+    if (open && body_end > open + 1 && body_end[-1] == ')') {
+      snprintf(info, sizeof(info), "da:%.*s", (int)(body_end - open - 2), open + 1);
+      body_end = open;
     }
-    s_chat_layer_count--;
-    s_chat_content_height -= shift_amount;
+  } else {
+    // In partenza: il destinatario e' tra parentesi all'inizio
+    char *close = strstr(new_text, ") ");
+    if (new_text[0] == '(' && close) {
+      snprintf(info, sizeof(info), "a:%.*s", (int)(close - new_text - 1), new_text + 1);
+      body = close + 2;
+    }
+    body_end -= suffix_len;
   }
+  while (body < body_end && *body == ' ') body++;
+  while (body_end > body && body_end[-1] == ' ') body_end--;
 
   // Alloca memoria per il nuovo messaggio
+  size_t len = body_end > body ? (size_t)(body_end - body) : 0;
   char *copy = malloc(len + 1);
-  if (copy) {
-    strcpy(copy, text_to_show);
+  if (!copy) return;
+  memcpy(copy, body, len);
+  copy[len] = '\0';
+  replace_accents(copy);
+  replace_accents(info);
 
-    char nickname_suffix[36];
-    snprintf(nickname_suffix, sizeof(nickname_suffix), " (%s)", s_pebble_nickname);
-    size_t copy_len = strlen(copy);
-    size_t suffix_len = strlen(nickname_suffix);
-    if (copy_len >= suffix_len && strcmp(copy + copy_len - suffix_len, nickname_suffix) == 0) {
-      copy[copy_len - suffix_len] = '\0';
-      is_me = true;
+  // Se abbiamo raggiunto il limite, rimuovi il messaggio più vecchio
+  if (s_chat_count >= MAX_CHAT_MESSAGES) {
+    free(s_chat_texts[0]);
+    for (int i = 0; i < s_chat_count - 1; i++) {
+      s_chat_texts[i] = s_chat_texts[i+1];
+      s_chat_colors[i] = s_chat_colors[i+1];
+      memcpy(s_chat_info[i], s_chat_info[i+1], sizeof(s_chat_info[i]));
     }
-    
-    int16_t width = s_chat_bounds.size.w;
-
-    // Crea un nuovo TextLayer per questo messaggio
-    // Margini orizzontali e altezza extra evitano il taglio di lettere e accenti.
-    int16_t message_width = width - 4;
-    TextLayer *tl = text_layer_create(GRect(2, s_chat_content_height, message_width, 2000));
-    text_layer_set_text(tl, copy);
-    text_layer_set_font(tl, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD));
-    text_layer_set_text_alignment(tl, is_me ? GTextAlignmentRight : GTextAlignmentLeft);
-    text_layer_set_background_color(tl, get_color_for_nickname(new_text));
-    text_layer_set_text_color(tl, GColorBlack);
-
-    // Calcola l'altezza necessaria e aggiunge spazio verticale tra le righe.
-    GSize size = text_layer_get_content_size(tl);
-    int16_t message_height = size.h + 6;
-    text_layer_set_size(tl, GSize(message_width, message_height));
-
-    scroll_layer_add_child(s_chat_scroll_layer, text_layer_get_layer(tl));
-    s_chat_texts[s_chat_layer_count] = copy;
-    s_chat_layers[s_chat_layer_count++] = tl;
-
-    // Aggiorna offset e altezza totale
-    s_chat_content_height += message_height;
-
-    scroll_layer_set_content_size(s_chat_scroll_layer, GSize(width, s_chat_content_height));
-    
-    int16_t view_h = s_chat_bounds.size.h;
-    if (s_chat_content_height > view_h) {
-      scroll_layer_set_content_offset(s_chat_scroll_layer, GPoint(0, -(s_chat_content_height - view_h)), true);
-    } else {
-      scroll_layer_set_content_offset(s_chat_scroll_layer, GPoint(0, PBL_IF_ROUND_ELSE(view_h/4, 0)), true);
-    }
-
-    // Vibrazione all'arrivo di un nuovo messaggio
-    vibes_short_pulse();
+    s_chat_count--;
   }
+
+  s_chat_texts[s_chat_count] = copy;
+  s_chat_colors[s_chat_count] = get_color_for_nickname(new_text);
+  memcpy(s_chat_info[s_chat_count], info, sizeof(info));
+  s_chat_count++;
+
+  // Mostra subito l'ultimo arrivato
+  show_chat_message(s_chat_count - 1, false);
+
+  // Vibrazione all'arrivo di un nuovo messaggio
+  vibes_short_pulse();
 }
 
 static void send_chat_message(const char *text) {
@@ -253,24 +321,29 @@ static void dictation_session_callback(DictationSession *session, DictationSessi
 }
 #endif
 
+// Su/Giu' scorrono il testo lungo; al bordo cambiano messaggio
 static void chat_up_click_handler(ClickRecognizerRef recognizer, void *context) {
-  reset_auto_close_timer();
   GPoint offset = scroll_layer_get_content_offset(s_chat_scroll_layer);
-  offset.y += s_chat_bounds.size.h / 2;
-  if (offset.y > 0) offset.y = 0;
-  scroll_layer_set_content_offset(s_chat_scroll_layer, offset, true);
+  if (offset.y < 0) {
+    offset.y += layer_get_frame(scroll_layer_get_layer(s_chat_scroll_layer)).size.h / 2;
+    if (offset.y > 0) offset.y = 0;
+    scroll_layer_set_content_offset(s_chat_scroll_layer, offset, false);
+  } else if (s_chat_index > 0) {
+    show_chat_message(s_chat_index - 1, true);
+  }
 }
 
 static void chat_down_click_handler(ClickRecognizerRef recognizer, void *context) {
   GPoint offset = scroll_layer_get_content_offset(s_chat_scroll_layer);
-  GSize size = scroll_layer_get_content_size(s_chat_scroll_layer);
-  int view_h = s_chat_bounds.size.h; 
-  int min_y = view_h - size.h;
-  if (min_y > 0) min_y = 0;
-  
-  offset.y -= view_h / 2;
-  if (offset.y < min_y) offset.y = min_y;
-  scroll_layer_set_content_offset(s_chat_scroll_layer, offset, true);
+  int view_h = layer_get_frame(scroll_layer_get_layer(s_chat_scroll_layer)).size.h;
+  int min_y = view_h - scroll_layer_get_content_size(s_chat_scroll_layer).h;
+  if (offset.y > min_y) {
+    offset.y -= view_h / 2;
+    if (offset.y < min_y) offset.y = min_y;
+    scroll_layer_set_content_offset(s_chat_scroll_layer, offset, false);
+  } else if (s_chat_index < s_chat_count - 1) {
+    show_chat_message(s_chat_index + 1, false);
+  }
 }
 
 static uint16_t canned_menu_get_num_rows_callback(MenuLayer *menu_layer, uint16_t section_index, void *data) {
@@ -388,17 +461,44 @@ static void chat_window_load(Window *window) {
   s_chat_bounds = layer_get_bounds(window_layer);
 
   // Pulisce il buffer all'apertura
-  s_chat_layer_count = 0;
-  s_chat_content_height = 0;
+  s_chat_count = 0;
+  s_chat_index = 0;
 
-  s_chat_scroll_layer = scroll_layer_create(s_chat_bounds);
-  
+  GRect view = s_chat_bounds;
+  view.origin.y += CHAT_HEADER_H;
+  view.size.h -= CHAT_HEADER_H + CHAT_FOOTER_H;
+  s_chat_scroll_layer = scroll_layer_create(view);
+  scroll_layer_set_shadow_hidden(s_chat_scroll_layer, true);
+
+  s_chat_text_layer = text_layer_create(view);
+  text_layer_set_background_color(s_chat_text_layer, GColorClear);
+  text_layer_set_text_color(s_chat_text_layer, GColorBlack);
+  text_layer_set_text_alignment(s_chat_text_layer, GTextAlignmentCenter);
+  scroll_layer_add_child(s_chat_scroll_layer, text_layer_get_layer(s_chat_text_layer));
+
+  s_chat_position_layer = text_layer_create(
+      GRect(0, s_chat_bounds.size.h - CHAT_FOOTER_H, s_chat_bounds.size.w, CHAT_FOOTER_H));
+  text_layer_set_background_color(s_chat_position_layer, GColorClear);
+  text_layer_set_text_color(s_chat_position_layer, GColorBlack);
+  text_layer_set_font(s_chat_position_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
+  text_layer_set_text_alignment(s_chat_position_layer, GTextAlignmentCenter);
+
+  // Intestazione in alto: mittente o destinatario
+  s_chat_header_layer = text_layer_create(GRect(PBL_IF_ROUND_ELSE(30, 4), PBL_IF_ROUND_ELSE(6, -4),
+      s_chat_bounds.size.w - 2 * PBL_IF_ROUND_ELSE(30, 4), 50));
+  text_layer_set_background_color(s_chat_header_layer, GColorClear);
+  text_layer_set_text_color(s_chat_header_layer, GColorBlack);
+  text_layer_set_font(s_chat_header_layer, fonts_get_system_font(CHAT_FONT_KEY));
+  text_layer_set_text_alignment(s_chat_header_layer, GTextAlignmentCenter);
+  text_layer_set_overflow_mode(s_chat_header_layer, GTextOverflowModeTrailingEllipsis);
+
   // Impostiamo il provider personalizzato invece di quello standard di ScrollLayer
   window_set_click_config_provider(window, chat_click_config_provider);
 
-  scroll_layer_set_content_size(s_chat_scroll_layer, GSize(s_chat_bounds.size.w, 0));
-
   layer_add_child(window_layer, scroll_layer_get_layer(s_chat_scroll_layer));
+  layer_add_child(window_layer, text_layer_get_layer(s_chat_position_layer));
+  layer_add_child(window_layer, text_layer_get_layer(s_chat_header_layer));
+  show_chat_message(0, false);
 
   // Inizializza sessione di dettatura
   #if defined(PBL_MICROPHONE)
@@ -430,10 +530,13 @@ static void chat_window_unload(Window *window) {
   }
   #endif
   
-  for (int i = 0; i < s_chat_layer_count; i++) {
-    text_layer_destroy(s_chat_layers[i]);
+  for (int i = 0; i < s_chat_count; i++) {
     free(s_chat_texts[i]);
   }
+  s_chat_count = 0;
+  text_layer_destroy(s_chat_text_layer);
+  text_layer_destroy(s_chat_position_layer);
+  text_layer_destroy(s_chat_header_layer);
   scroll_layer_destroy(s_chat_scroll_layer);
   s_chat_scroll_layer = NULL;
 }
@@ -748,6 +851,53 @@ static void graph_window_unload(Window *window) {
   reset_auto_close_timer();
 }
 
+// Animazione lancetta gauge: interpolazione verso s_target_percent
+static void gauge_anim_callback(void *data) {
+  s_gauge_anim_timer = NULL;
+
+  if (s_sensor_percent == s_target_percent) return;
+
+  int diff = s_target_percent - s_sensor_percent;
+  // Passo proporzionale alla distanza (più fluido all'inizio, preciso alla fine)
+  int step = diff / 6;
+  if (step == 0) step = (diff > 0) ? 1 : -1;
+
+  s_sensor_percent += step;
+
+  // Clamp per non oltrepassare il target
+  if ((step > 0 && s_sensor_percent > s_target_percent) ||
+      (step < 0 && s_sensor_percent < s_target_percent)) {
+    s_sensor_percent = s_target_percent;
+  }
+
+  if (s_chart_layer) layer_mark_dirty(s_chart_layer);
+
+  if (s_sensor_percent != s_target_percent) {
+    s_gauge_anim_timer = app_timer_register(33, gauge_anim_callback, NULL); // ~30 fps
+  }
+}
+
+static void start_gauge_animation(int new_percent) {
+  if (new_percent < 0) new_percent = 0;
+  if (new_percent > 100) new_percent = 100;
+
+  s_start_percent = s_sensor_percent;
+  s_target_percent = new_percent;
+
+  // Se già al target o differenza trascurabile, aggiorna subito
+  if (s_sensor_percent == s_target_percent) {
+    if (s_chart_layer) layer_mark_dirty(s_chart_layer);
+    return;
+  }
+
+  // Annulla animazione in corso e avvia nuova
+  if (s_gauge_anim_timer) {
+    app_timer_cancel(s_gauge_anim_timer);
+    s_gauge_anim_timer = NULL;
+  }
+  s_gauge_anim_timer = app_timer_register(16, gauge_anim_callback, NULL);
+}
+
 static void update_sensor_display() {
   // Implementazione manuale di parsing e arrotondamento per evitare atof()
   // che causa errori di linker su Pebble SDK
@@ -805,38 +955,81 @@ static void update_sensor_display() {
   if (new_percent < 0) new_percent = 0;
   if (new_percent > 100) new_percent = 100;
 
-  // Aggiornamento diretto senza animazione per risparmiare RAM
-  s_sensor_percent = new_percent;
-  s_target_percent = new_percent;
-  if (s_chart_layer) layer_mark_dirty(s_chart_layer);
+  // Avvia animazione della lancetta verso il nuovo valore
+  start_gauge_animation(new_percent);
 }
 
-static void trigger_light_toggle(int row) {
-  if (row < 0 || row >= s_num_lights) return;
+static void trigger_light_toggle(int index) {
+  if (index < 0 || index >= s_num_lights) return;
 
-  int real_index = s_display_order[row];
-  // Invia comando toggle a JS
   DictionaryIterator *iter;
   if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
-    dict_write_cstring(iter, KEY_TOGGLE_LIGHT, s_lights[real_index].entity);
+    dict_write_cstring(iter, KEY_TOGGLE_LIGHT, s_lights[index].entity);
     app_message_outbox_send();
   }
 
-  // Feedback tattile
+  // Feedback ottico immediato: inverti lo stato locale
+  if (strcmp(s_lights[index].state, "on") == 0) {
+    snprintf(s_lights[index].state, sizeof(s_lights[index].state), "off");
+  } else if (strcmp(s_lights[index].state, "off") == 0) {
+    snprintf(s_lights[index].state, sizeof(s_lights[index].state), "on");
+  }
+
   vibes_short_pulse();
 }
 
-static void menu_select_callback(MenuLayer *menu_layer, MenuIndex *cell_index, void *data) {
-  reset_auto_close_timer();
-  trigger_light_toggle(cell_index->row);
+static void update_light_display(void) {
+  if (!s_light_name_layer || !s_light_state_layer) return;
+
+  if (s_num_lights == 0) {
+    text_layer_set_text(s_light_name_layer, "Nessun dispositivo");
+    text_layer_set_text(s_light_state_layer, "");
+    if (s_light_index_layer) text_layer_set_text(s_light_index_layer, "");
+    window_set_background_color(s_menu_window, GColorWhite);
+    return;
+  }
+
+  if (s_current_light_index >= s_num_lights) s_current_light_index = 0;
+  if (s_current_light_index < 0) s_current_light_index = s_num_lights - 1;
+
+  Light *light = &s_lights[s_current_light_index];
+  bool is_on = (strcmp(light->state, "on") == 0);
+
+  text_layer_set_text(s_light_name_layer, light->name);
+
+  if (strcmp(light->state, "offline") == 0) {
+    text_layer_set_text(s_light_state_layer, "OFFLINE");
+  } else {
+    text_layer_set_text(s_light_state_layer, is_on ? "ON" : "OFF");
+  }
+
+  static char index_str[16];
+  snprintf(index_str, sizeof(index_str), "%d / %d", s_current_light_index + 1, s_num_lights);
+  if (s_light_index_layer) text_layer_set_text(s_light_index_layer, index_str);
+
+  // Sfondo colorato in base allo stato
+  #if defined(PBL_COLOR)
+  if (strcmp(light->state, "offline") == 0) {
+    window_set_background_color(s_menu_window, GColorLightGray);
+  } else if (is_on) {
+    window_set_background_color(s_menu_window, GColorChromeYellow);
+  } else {
+    window_set_background_color(s_menu_window, GColorWhite);
+  }
+  text_layer_set_text_color(s_light_name_layer, GColorBlack);
+  text_layer_set_text_color(s_light_state_layer, GColorBlack);
+  if (s_light_index_layer) text_layer_set_text_color(s_light_index_layer, GColorDarkGray);
+  #else
+  window_set_background_color(s_menu_window, is_on ? GColorBlack : GColorWhite);
+  text_layer_set_text_color(s_light_name_layer, is_on ? GColorWhite : GColorBlack);
+  text_layer_set_text_color(s_light_state_layer, is_on ? GColorWhite : GColorBlack);
+  if (s_light_index_layer) text_layer_set_text_color(s_light_index_layer, is_on ? GColorLightGray : GColorDarkGray);
+  #endif
 }
 
-static void update_menu() {
-  if(s_menu_layer) {
-    // Inizializza ordine di default
-    for(int i=0; i<s_num_lights; i++) s_display_order[i] = i;
-
-    menu_layer_reload_data(s_menu_layer);
+static void update_menu(void) {
+  if (s_menu_window && window_stack_get_top_window() == s_menu_window) {
+    update_light_display();
   }
 }
 
@@ -978,82 +1171,82 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
   }
 }
 
-static uint16_t menu_get_num_rows_callback(MenuLayer *menu_layer, uint16_t section_index, void *data) {
-  return s_num_lights;
-}
-
-static int16_t menu_get_header_height_callback(MenuLayer *menu_layer, uint16_t section_index, void *data) {
-  return MENU_CELL_BASIC_HEADER_HEIGHT;
-}
-
-static void menu_draw_header_callback(GContext* ctx, const Layer *cell_layer, uint16_t section_index, void *data) {
-  menu_cell_basic_header_draw(ctx, cell_layer, "Menu Hassio");
-}
-
-static void menu_draw_row_callback(GContext* ctx, const Layer *cell_layer, MenuIndex *cell_index, void *data) {
-  int index = s_display_order[cell_index->row];
-  bool is_on = (strcmp(s_lights[index].state, "on") == 0);
-  if (menu_cell_layer_is_highlighted(cell_layer)) {
-    #if defined(PBL_COLOR)
-    graphics_context_set_fill_color(ctx, GColorCobaltBlue);
-    #else
-    graphics_context_set_fill_color(ctx, GColorBlack);
-    #endif
-  } else {
-    #if defined(PBL_COLOR)
-    graphics_context_set_fill_color(ctx, is_on ? GColorChromeYellow : GColorWhite);
-    #else
-    graphics_context_set_fill_color(ctx, GColorWhite);
-    #endif
-  }
-  graphics_fill_rect(ctx, layer_get_bounds(cell_layer), 0, GCornerNone);
-
-  menu_cell_basic_draw(ctx, cell_layer, s_lights[index].name, s_lights[index].state, PBL_IF_ROUND_ELSE(NULL, NULL));
-}
-
-static void menu_scroll_up_handler(ClickRecognizerRef recognizer, void *context) {
+static void menu_up_click_handler(ClickRecognizerRef recognizer, void *context) {
   reset_auto_close_timer();
-  menu_layer_set_selected_next(s_menu_layer, true, MenuRowAlignCenter, true);
+  if (s_num_lights == 0) return;
+  s_current_light_index--;
+  if (s_current_light_index < 0) s_current_light_index = s_num_lights - 1;
+  update_light_display();
 }
 
-static void menu_scroll_down_handler(ClickRecognizerRef recognizer, void *context) {
+static void menu_down_click_handler(ClickRecognizerRef recognizer, void *context) {
   reset_auto_close_timer();
-  menu_layer_set_selected_next(s_menu_layer, false, MenuRowAlignCenter, true);
+  if (s_num_lights == 0) return;
+  s_current_light_index++;
+  if (s_current_light_index >= s_num_lights) s_current_light_index = 0;
+  update_light_display();
 }
 
 static void menu_select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  MenuIndex index = menu_layer_get_selected_index(s_menu_layer);
-  menu_select_callback(s_menu_layer, &index, NULL);
+  reset_auto_close_timer();
+  trigger_light_toggle(s_current_light_index);
+  update_light_display();
 }
 
 static void menu_click_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_SELECT, menu_select_click_handler);
-  // Custom handlers for scrolling to reset timer
-  window_single_repeating_click_subscribe(BUTTON_ID_UP, 50, menu_scroll_up_handler);
-  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 50, menu_scroll_down_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, 200, menu_up_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 200, menu_down_click_handler);
 }
 
 static void prv_menu_window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
-  
-  s_menu_layer = menu_layer_create(bounds);
-  menu_layer_set_callbacks(s_menu_layer, NULL, (MenuLayerCallbacks){
-    .get_num_rows = menu_get_num_rows_callback,
-    .draw_row = menu_draw_row_callback,
-    .select_click = menu_select_callback,
-    .get_header_height = menu_get_header_height_callback,
-    .draw_header = menu_draw_header_callback,
-  });
+
+  // Indice in alto (es. "2 / 5")
+  s_light_index_layer = text_layer_create(GRect(0, PBL_IF_ROUND_ELSE(10, 4), bounds.size.w, 24));
+  text_layer_set_background_color(s_light_index_layer, GColorClear);
+  text_layer_set_text_alignment(s_light_index_layer, GTextAlignmentCenter);
+  text_layer_set_font(s_light_index_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
+  layer_add_child(window_layer, text_layer_get_layer(s_light_index_layer));
+
+  // Nome dispositivo - carattere molto grande, centrato, a pieno schermo
+  int name_y = PBL_IF_ROUND_ELSE(35, 25);
+  int name_h = PBL_IF_ROUND_ELSE(90, 85);
+  s_light_name_layer = text_layer_create(GRect(2, name_y, bounds.size.w - 4, name_h));
+  text_layer_set_background_color(s_light_name_layer, GColorClear);
+  text_layer_set_text_alignment(s_light_name_layer, GTextAlignmentCenter);
+  text_layer_set_font(s_light_name_layer, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD));
+  text_layer_set_overflow_mode(s_light_name_layer, GTextOverflowModeWordWrap);
+  layer_add_child(window_layer, text_layer_get_layer(s_light_name_layer));
+
+  // Stato ON/OFF - carattere medio
+  int state_y = PBL_IF_ROUND_ELSE(bounds.size.h - 55, bounds.size.h - 45);
+  s_light_state_layer = text_layer_create(GRect(0, state_y, bounds.size.w, 36));
+  text_layer_set_background_color(s_light_state_layer, GColorClear);
+  text_layer_set_text_alignment(s_light_state_layer, GTextAlignmentCenter);
+  text_layer_set_font(s_light_state_layer, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD));
+  layer_add_child(window_layer, text_layer_get_layer(s_light_state_layer));
+
   window_set_click_config_provider(window, menu_click_provider);
-  layer_add_child(window_layer, menu_layer_get_layer(s_menu_layer));
-  
-  update_menu();
+
+  if (s_current_light_index >= s_num_lights) s_current_light_index = 0;
+  update_light_display();
 }
 
 static void prv_menu_window_unload(Window *window) {
-  menu_layer_destroy(s_menu_layer);
-  s_menu_layer = NULL;
+  if (s_light_name_layer) {
+    text_layer_destroy(s_light_name_layer);
+    s_light_name_layer = NULL;
+  }
+  if (s_light_state_layer) {
+    text_layer_destroy(s_light_state_layer);
+    s_light_state_layer = NULL;
+  }
+  if (s_light_index_layer) {
+    text_layer_destroy(s_light_index_layer);
+    s_light_index_layer = NULL;
+  }
 }
 
 static void reset_auto_close_timer() {
@@ -1158,6 +1351,10 @@ static void prv_window_unload(Window *window) {
     app_timer_cancel(s_auto_close_timer);
     s_auto_close_timer = NULL;
   }
+  if (s_gauge_anim_timer) {
+    app_timer_cancel(s_gauge_anim_timer);
+    s_gauge_anim_timer = NULL;
+  }
 }
 
 static bool s_can_shake = true;
@@ -1174,13 +1371,13 @@ static void accel_tap_handler(AccelAxisType axis, int32_t direction) {
   // Se il grafico è già aperto o in apertura, ignora lo shake
   if (top_window == s_graph_window) return;
 
-  if (s_menu_window && top_window == s_menu_window && s_menu_layer) {
+  if (s_menu_window && top_window == s_menu_window) {
     reset_auto_close_timer();
     s_can_shake = false;
     app_timer_register(1000, shake_cooldown_callback, NULL);
 
-    MenuIndex selected = menu_layer_get_selected_index(s_menu_layer);
-    trigger_light_toggle(selected.row);
+    trigger_light_toggle(s_current_light_index);
+    update_light_display();
   } else if (top_window == s_window) {
     s_can_shake = false;
     app_timer_register(1000, shake_cooldown_callback, NULL);

@@ -1,14 +1,14 @@
 {
-  "name": "menu-hassio",
-  "author": "Igino",
-  "version": "1.4.1",
+  "name": "igi-assistant",
+  "author": "iginoc",
+  "version": "1.5.1",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "Menu Hassio",
+    "displayName": "igi-assistant",
     "uuid": "9050790d-9d97-46ec-85dd-c0f776d02eea",
     "sdkVersion": "3",
     "enableMultiJS": true,

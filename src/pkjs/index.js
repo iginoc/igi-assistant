@@ -81,6 +81,234 @@ function sendConfigToPebble() {
   }
 }
 
+// --- Philips Hue (API locale del bridge) ---
+// Gli ID Hue sono salvati come "hue:<numero>", insieme alle entita' di Home Assistant.
+var huePairing = false;
+
+function isHueId(id) {
+  return id.indexOf('hue:') === 0;
+}
+
+// Prova in HTTP (bridge non aggiornati) e poi in HTTPS
+function hueRequest(ip, path, method, body) {
+  function attempt(scheme) {
+    var options = { method: method || 'GET' };
+    if (body) options.body = JSON.stringify(body);
+    return fetch(scheme + '://' + ip + path, options).then(function(response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    });
+  }
+  return attempt('http').catch(function(httpError) {
+    return attempt('https').catch(function(httpsError) {
+      throw new Error('Bridge non raggiungibile (HTTP: ' + httpError.message + ', HTTPS: ' + httpsError.message + ')');
+    });
+  });
+}
+
+function hueApi(path, method, body) {
+  var ip = localStorage.getItem('pebble_hue_ip');
+  var user = localStorage.getItem('pebble_hue_user');
+  if (!ip || !user) return Promise.reject(new Error('Bridge Hue non associato'));
+  return hueRequest(ip, '/api/' + user + path, method, body).then(function(data) {
+    // Gli errori Hue arrivano con HTTP 200, dentro un array
+    if (Array.isArray(data) && data[0] && data[0].error) throw new Error(data[0].error.description);
+    return data;
+  });
+}
+
+// Luci e prese del bridge, nello stesso formato di Home Assistant
+function hueLights() {
+  return hueApi('/lights').then(function(data) {
+    return Object.keys(data).map(function(key) {
+      var state = data[key].state;
+      return {
+        entity_id: 'hue:' + key,
+        state: state.reachable === false ? 'offline' : (state.on ? 'on' : 'off'),
+        attributes: { friendly_name: data[key].name }
+      };
+    });
+  });
+}
+
+function toggleHueLight(entityId) {
+  var path = '/lights/' + entityId.substring(4);
+  return hueApi(path).then(function(light) {
+    return hueApi(path + '/state', 'PUT', { on: !light.state.on });
+  });
+}
+
+function findHueBridge(ip) {
+  if (ip) return Promise.resolve(ip);
+  return fetch('https://discovery.meethue.com/')
+    .then(function(response) {
+      if (!response.ok) throw new Error('Ricerca bridge fallita (HTTP ' + response.status + '): inserisci l\'IP');
+      return response.json();
+    })
+    .then(function(bridges) {
+      if (!bridges.length) throw new Error('Nessun bridge trovato: inserisci l\'IP');
+      return bridges[0].internalipaddress;
+    });
+}
+
+function setKeepAlive(active) {
+  var dict = {};
+  dict[KEY_CONFIG_OPEN] = active ? 1 : 0;
+  Pebble.sendAppMessage(dict, function() {}, function() { console.log('Err keep alive msg'); });
+}
+
+function finishPairing(message) {
+  huePairing = false;
+  localStorage.setItem('pebble_hue_status', message);
+  console.log('Hue: ' + message);
+  Pebble.showSimpleNotificationOnPebble('Philips Hue', message);
+  setKeepAlive(false);
+}
+
+// Riprova per circa 30 secondi, in attesa della pressione del pulsante sul bridge
+function pairHue(manualIp) {
+  if (huePairing) return;
+  huePairing = true;
+  setKeepAlive(true);
+  findHueBridge(manualIp).then(function(ip) {
+    var tries = 15;
+    function attempt() {
+      return hueRequest(ip, '/api', 'POST', { devicetype: 'menu_hassio#pebble' }).then(function(data) {
+        var result = data[0] || {};
+        if (result.success) {
+          localStorage.setItem('pebble_hue_ip', ip);
+          localStorage.setItem('pebble_hue_user', result.success.username);
+          finishPairing('Bridge associato. Riapri la configurazione per scegliere le luci.');
+          return;
+        }
+        // 101 = pulsante del bridge non ancora premuto
+        if (result.error && result.error.type === 101 && --tries > 0) {
+          setTimeout(function() { attempt().catch(fail); }, 2000);
+          return;
+        }
+        throw new Error(result.error && result.error.type === 101 ?
+          'Pulsante del bridge non premuto in tempo' : 'Risposta inattesa dal bridge');
+      });
+    }
+    return attempt();
+  }).catch(fail);
+
+  function fail(err) {
+    finishPairing('Associazione fallita: ' + err.message);
+  }
+}
+
+function unpairHue() {
+  localStorage.removeItem('pebble_hue_ip');
+  localStorage.removeItem('pebble_hue_user');
+  localStorage.setItem('pebble_hue_status', 'Bridge scollegato.');
+  var ids = JSON.parse(localStorage.getItem('pebble_lights_config') || '[]');
+  localStorage.setItem('pebble_lights_config', JSON.stringify(ids.filter(function(id) { return !isHueId(id); })));
+}
+
+// --- Shelly (API HTTP locale, senza autenticazione) ---
+// ID: "shelly:<ip>:<g1|g2>:<tipo>:<canale>"
+function isShellyId(id) {
+  return id.indexOf('shelly:') === 0;
+}
+
+function parseShellyId(id) {
+  var p = id.split(':');
+  var n = p.length;
+  return { host: p.slice(1, n - 3).join(':'), gen: p[n - 3], kind: p[n - 2], channel: p[n - 1] };
+}
+
+function shellyHosts() {
+  return (localStorage.getItem('pebble_shelly_ips') || '').split(/[\s,;]+/)
+    .map(function(h) { return h.replace(/^https?:\/\//i, '').replace(/\/.*$/, ''); })
+    .filter(function(h) { return h; });
+}
+
+// Con timeout, cosi' un dispositivo spento non blocca l'elenco
+function shellyGet(host, path) {
+  return new Promise(function(resolve, reject) {
+    var timer = setTimeout(function() { reject(new Error('nessuna risposta')); }, 4000);
+    fetch('http://' + host + path).then(function(response) {
+      if (response.status === 401) throw new Error('protetto da password (non supportata)');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    }).then(function(data) {
+      clearTimeout(timer);
+      resolve(data);
+    }).catch(function(err) {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function shellyEntity(host, gen, kind, channel, name, isOn) {
+  return {
+    entity_id: 'shelly:' + host + ':' + gen + ':' + kind + ':' + channel,
+    state: isOn ? 'on' : 'off',
+    attributes: { friendly_name: name }
+  };
+}
+
+// Rele' e luci di un singolo dispositivo
+function shellyDevice(host) {
+  return shellyGet(host, '/shelly').then(function(info) {
+    if (info.gen >= 2) {
+      return Promise.all([shellyGet(host, '/rpc/Shelly.GetConfig'), shellyGet(host, '/rpc/Shelly.GetStatus')])
+        .then(function(res) {
+          var config = res[0], status = res[1];
+          var device = (config.sys && config.sys.device && config.sys.device.name) || info.id || host;
+          return Object.keys(status).filter(function(key) {
+            return /^(switch|light|rgb|rgbw|cct):\d+$/.test(key);
+          }).map(function(key) {
+            var part = key.split(':');
+            var name = (config[key] && config[key].name) || device + ' ' + (Number(part[1]) + 1);
+            return shellyEntity(host, 'g2', part[0], part[1], name, status[key].output);
+          });
+        });
+    }
+    return Promise.all([shellyGet(host, '/settings'), shellyGet(host, '/status')])
+      .then(function(res) {
+        var settings = res[0], status = res[1];
+        var device = settings.name || info.type || host;
+        var list = [];
+        function add(kind, states, names) {
+          (states || []).forEach(function(state, i) {
+            var name = (names && names[i] && names[i].name) || device + ' ' + (i + 1);
+            list.push(shellyEntity(host, 'g1', kind, i, name, state.ison));
+          });
+        }
+        // In modalita' tapparella i rele' non vanno comandati singolarmente
+        if (settings.mode !== 'roller') add('relay', status.relays, settings.relays);
+        var lightKind = settings.mode === 'color' ? 'color' : (info.type === 'SHRGBW2' ? 'white' : 'light');
+        add(lightKind, status.lights, settings.lights);
+        return list;
+      });
+  });
+}
+
+// Interroga tutti gli indirizzi: chi non risponde non blocca gli altri
+function shellyLights(hosts) {
+  var errors = [], failedHosts = [];
+  return Promise.all(hosts.map(function(host) {
+    return shellyDevice(host).catch(function(err) {
+      console.log('Shelly ' + host + ': ' + err.message);
+      errors.push(host + ' ' + err.message);
+      failedHosts.push(host);
+      return [];
+    });
+  })).then(function(lists) {
+    return { list: [].concat.apply([], lists), errors: errors, failedHosts: failedHosts };
+  });
+}
+
+function toggleShelly(entityId) {
+  var t = parseShellyId(entityId);
+  if (t.gen === 'g1') return shellyGet(t.host, '/' + t.kind + '/' + t.channel + '?turn=toggle');
+  var component = { switch: 'Switch', light: 'Light', rgb: 'RGB', rgbw: 'RGBW', cct: 'CCT' }[t.kind];
+  return shellyGet(t.host, '/rpc/' + component + '.Toggle?id=' + t.channel);
+}
+
 function sendNextLight(lights, index) {
   if (index >= lights.length) return;
 
@@ -101,22 +329,52 @@ function sendNextLight(lights, index) {
 }
 
 function updateLights() {
-  var lightsConfig = JSON.parse(localStorage.getItem('pebble_lights_config') || '[]');
-  if (lightsConfig.length === 0) return;
+  var ids = JSON.parse(localStorage.getItem('pebble_lights_config') || '[]');
+  if (ids.length === 0) return;
 
-  fetch(haUrl + "/api/states", {
-    headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" }
-  })
-  .then(response => response.json())
-  .then(data => {
-    // Filtra solo le luci salvate nella configurazione
-    var filtered = data.filter(function(e) {
-      return lightsConfig.indexOf(e.entity_id) !== -1;
+  // Se una delle due sorgenti non risponde, l'altra continua a funzionare
+  function failed(source) {
+    return function(err) {
+      console.log('Error fetching lights (' + source + '): ' + err.message);
+      return [];
+    };
+  }
+
+  var needHa = ids.some(function(id) { return !isHueId(id) && !isShellyId(id); });
+  var needHue = ids.some(isHueId);
+
+  var ha = needHa && haUrl && haToken ?
+    fetch(haUrl + "/api/states", {
+      headers: { "Authorization": "Bearer " + haToken, "Content-Type": "application/json" }
+    }).then(function(response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    }).catch(failed('HA')) : Promise.resolve([]);
+
+  var hue = needHue ? hueLights().catch(failed('Hue')) : Promise.resolve([]);
+
+  var hosts = shellyHosts().filter(function(host) {
+    return ids.some(function(id) { return isShellyId(id) && parseShellyId(id).host === host; });
+  });
+  var shelly = shellyLights(hosts).then(function(result) { return result.list; });
+
+  Promise.all([ha, hue, shelly]).then(function(results) {
+    var names = JSON.parse(localStorage.getItem('pebble_light_names') || '{}');
+    var found = {};
+    results[0].concat(results[1], results[2]).forEach(function(e) { found[e.entity_id] = e; });
+    // L'ordine segue la configurazione, cosi' gli indici sull'orologio non cambiano
+    var list = ids.map(function(id) {
+      var e = found[id];
+      if (e) {
+        names[id] = e.attributes.friendly_name || id;
+        return e;
+      }
+      return { entity_id: id, state: 'offline', attributes: { friendly_name: names[id] || id } };
     });
-    savedLights = filtered;
-    sendNextLight(filtered, 0);
-  })
-  .catch(err => console.log("Error fetching lights: " + err));
+    localStorage.setItem('pebble_light_names', JSON.stringify(names));
+    savedLights = list;
+    sendNextLight(list, 0);
+  });
 }
 
 function updateSensor() {
@@ -236,6 +494,18 @@ function updateHistory(durationHours = 6) {
 }
 
 function toggleLight(entityId) {
+  if (isShellyId(entityId)) {
+    toggleShelly(entityId)
+      .then(function() { setTimeout(updateLights, 1000); })
+      .catch(function(err) { console.log("Error toggling Shelly: " + err.message); });
+    return;
+  }
+  if (isHueId(entityId)) {
+    toggleHueLight(entityId)
+      .then(function() { setTimeout(updateLights, 1000); })
+      .catch(function(err) { console.log("Error toggling Hue light: " + err.message); });
+    return;
+  }
   var domain = entityId.split('.')[0]; // light oppure switch
   fetch(haUrl + "/api/services/" + domain + "/toggle", {
     method: "POST",
@@ -549,8 +819,19 @@ function getConfigPage(options) {
     '<form onsubmit="return false;">',
     '<div style="margin: 20px 0;"><h3>URL Home Assistant</h3><input type="text" id="ha-url" placeholder="Es: http://192.168.1.10:8123" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
     '<div style="margin: 20px 0;"><h3>Token (Long-Lived)</h3><input type="text" id="ha-token" placeholder="Es: eyJhbGci..." style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"></div>',
+    '<div style="margin: 20px 0;"><h3>Philips Hue</h3>',
+    '<p id="hue-status"></p>',
+    '<input type="text" id="hue-ip" placeholder="IP del bridge (vuoto = ricerca automatica)" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off">',
+    '<p>Tocca Associa e premi il pulsante sul bridge entro 30 secondi.</p>',
+    '<button id="hue-pair" type="button">Associa bridge Hue</button>',
+    '<button id="hue-unpair" type="button" style="margin-top: 10px; background: #666;">Scollega</button>',
+    '</div>',
+    '<div style="margin: 20px 0;"><h3>Shelly</h3>',
+    '<input type="text" id="shelly-ips" placeholder="IP, es: 192.168.1.50, 192.168.1.51" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off">',
+    '<p>Dopo aver aggiunto un IP, salva e riapri la configurazione.</p>',
+    '</div>',
     '<div style="margin: 20px 0;"><h3>Il tuo Nickname</h3><input type="text" id="nickname" placeholder="Es: Igino" style="width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"></div>',
-    '<div style="margin: 20px 0;"><h3>Seleziona Luci e Switch</h3><div id="lights-list" class="scroll-box">Caricamento luci...</div></div>',
+    '<div style="margin: 20px 0;"><h3>Seleziona Luci e Switch</h3><input type="text" id="light-search" placeholder="Cerca luce o switch..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;" autocapitalize="off" autocorrect="off"><div id="lights-list" class="scroll-box">Caricamento luci...</div></div>',
     '<div style="margin: 20px 0;"><h3>Seleziona Sensore (Grafico)</h3><input type="text" id="sensor-search" placeholder="Cerca sensore..." style="width: 100%; padding: 10px; margin-bottom: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 5px;"><div id="sensors-list" class="scroll-box">Caricamento sensori...</div></div>',
     '<button id="save" type="button">Salva</button>',
     '</form>',
@@ -563,11 +844,11 @@ function getConfigPage(options) {
     'function renderEntities() {',
     '  var lightsContainer = document.getElementById("lights-list");',
     '  var sensorsContainer = document.getElementById("sensors-list");',
-    '  if (savedConfig.entitiesError) {',
-    '    var errorText = "Elenco non disponibile: " + savedConfig.entitiesError + ". Verifica URL e token.";',
-    '    lightsContainer.textContent = errorText; sensorsContainer.textContent = errorText; return;',
-    '  }',
-    '  var lights = entities.filter(function(entity) { return entity.id.indexOf("light.") === 0 || entity.id.indexOf("switch.") === 0; });',
+    '  var errors = [];',
+    '  if (savedConfig.entitiesError) errors.push("Home Assistant: " + savedConfig.entitiesError);',
+    '  if (savedConfig.hueError) errors.push("Hue: " + savedConfig.hueError);',
+    '  if (savedConfig.shellyError) errors.push("Shelly: " + savedConfig.shellyError);',
+    '  var lights = entities.filter(function(entity) { return entity.id.indexOf("light.") === 0 || entity.id.indexOf("switch.") === 0 || entity.id.indexOf("hue:") === 0 || entity.id.indexOf("shelly:") === 0; });',
     '  lightsContainer.innerHTML = "";',
     '  if (lights.length === 0) lightsContainer.textContent = "Nessuna luce o switch trovato.";',
     '  lights.forEach(function(light) {',
@@ -576,6 +857,9 @@ function getConfigPage(options) {
     '    if (savedConfig.lights && savedConfig.lights.indexOf(light.id) !== -1) cb.checked = true;',
     '    var lbl = document.createElement("label"); lbl.htmlFor = light.id; lbl.textContent = light.name;',
     '    div.appendChild(cb); div.appendChild(lbl); lightsContainer.appendChild(div);',
+    '  });',
+    '  errors.forEach(function(text) {',
+    '    var p = document.createElement("p"); p.textContent = "Elenco non disponibile. " + text; lightsContainer.appendChild(p);',
     '  });',
     '  var sensors = entities.filter(function(entity) { return entity.id.indexOf("sensor.") === 0; });',
     '  sensorsContainer.innerHTML = "";',
@@ -590,19 +874,36 @@ function getConfigPage(options) {
     '  });',
     '}',
     'renderEntities();',
+    'document.getElementById("shelly-ips").value = savedConfig.shellyIps || "";',
+    'document.getElementById("hue-ip").value = savedConfig.hueIp || "";',
+    'document.getElementById("hue-status").textContent = (savedConfig.huePaired ? "Associato. " : "Non associato. ") + (savedConfig.hueStatus || "");',
+    'document.getElementById("hue-unpair").style.display = savedConfig.huePaired ? "" : "none";',
+    'document.getElementById("light-search").addEventListener("input", function() {',
+    '  var filter = this.value.toLowerCase();',
+    '  var items = document.querySelectorAll("#lights-list .light-item");',
+    '  items.forEach(function(item) { item.style.display = item.textContent.toLowerCase().includes(filter) ? "" : "none"; });',
+    '});',
     'document.getElementById("sensor-search").addEventListener("input", function() {',
     '  var filter = this.value.toLowerCase();',
     '  var items = document.querySelectorAll("#sensors-list .light-item");',
     '  items.forEach(function(item) { item.style.display = item.textContent.toLowerCase().includes(filter) ? "" : "none"; });',
     '});',
-    'document.getElementById("save").addEventListener("click", function() {',
+    'function save(hueAction) {',
     '  var btn = document.getElementById("save"); btn.textContent = "Salvataggio..."; btn.disabled = true;',
     '  var selectedLights = []; document.querySelectorAll("#lights-list input:checked").forEach(function(cb) { selectedLights.push(cb.value); });',
     '  var selectedSensor = document.querySelector("input[name=\'selected_sensor\']:checked"); var sensorVal = selectedSensor ? selectedSensor.value : null;',
     '  var nickname = document.getElementById("nickname").value; var urlVal = document.getElementById("ha-url").value.trim(); if(urlVal && !urlVal.startsWith("http")) urlVal = "http://" + urlVal; urlVal = urlVal.replace(/\\/+$/, ""); var tokenVal = document.getElementById("ha-token").value.trim();',
-    '  var config = { "lights": selectedLights, "sensor": sensorVal, "nickname": nickname, "haUrl": urlVal, "haToken": tokenVal };',
+    '  (savedConfig.lights || []).forEach(function(id) {',
+    '    var sourceFailed = id.indexOf("hue:") === 0 ? savedConfig.hueError : savedConfig.entitiesError;',
+    '    if (id.indexOf("shelly:") === 0) sourceFailed = (savedConfig.shellyFailed || []).some(function(h) { return id.indexOf("shelly:" + h + ":") === 0; });',
+    '    if (sourceFailed && selectedLights.indexOf(id) === -1) selectedLights.push(id);',
+    '  });',
+    '  var config = { "lights": selectedLights, "sensor": sensorVal, "nickname": nickname, "haUrl": urlVal, "haToken": tokenVal, "shellyIps": document.getElementById("shelly-ips").value.trim(), "hueAction": hueAction, "hueIp": document.getElementById("hue-ip").value.trim() };',
     '  window.location.href = "pebblejs://close#" + encodeURIComponent(JSON.stringify(config));',
-    '});',
+    '}',
+    'document.getElementById("save").addEventListener("click", function() { save(null); });',
+    'document.getElementById("hue-pair").addEventListener("click", function() { save("pair"); });',
+    'document.getElementById("hue-unpair").addEventListener("click", function() { save("unpair"); });',
     '</script>',
     '</body>',
     '</html>'
@@ -630,11 +931,38 @@ Pebble.addEventListener('showConfiguration', function(e) {
   Pebble.sendAppMessage(dict, function() {}, function(e) { console.log('Err config open msg'); });
 
   console.log('Loading entities for config page...');
+  options.huePaired = !!localStorage.getItem('pebble_hue_user');
+  options.hueIp = localStorage.getItem('pebble_hue_ip');
+  options.hueStatus = localStorage.getItem('pebble_hue_status');
+
+  options.shellyIps = localStorage.getItem('pebble_shelly_ips');
+
   loadConfigEntities(function(entities, error) {
-    options.entities = entities;
     options.entitiesError = error;
-    console.log('Opening config page...');
-    Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(getConfigPage(options)));
+
+    function toOption(suffix) {
+      return function(e) {
+        return { id: e.entity_id, name: e.attributes.friendly_name + suffix, state: e.state, unit: '' };
+      };
+    }
+
+    function open(hueEntities) {
+      shellyLights(shellyHosts()).then(function(shelly) {
+        options.shellyError = shelly.errors.join(', ');
+        options.shellyFailed = shelly.failedHosts;
+        options.entities = entities.concat(hueEntities, shelly.list.map(toOption(' (Shelly)')));
+        console.log('Opening config page...');
+        Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(getConfigPage(options)));
+      });
+    }
+
+    if (!options.huePaired) return open([]);
+    hueLights().then(function(list) {
+      open(list.map(toOption(' (Hue)')));
+    }, function(err) {
+      options.hueError = err.message;
+      open([]);
+    });
   });
 });
 
@@ -675,7 +1003,19 @@ Pebble.addEventListener('webviewclosed', function(e) {
       haToken = config.haToken;
     }
 
+    // Salva gli IP e scarta le voci degli Shelly rimossi
+    if (config.shellyIps !== undefined) {
+      localStorage.setItem('pebble_shelly_ips', config.shellyIps);
+      var hosts = shellyHosts();
+      var kept = JSON.parse(localStorage.getItem('pebble_lights_config') || '[]').filter(function(id) {
+        return !isShellyId(id) || hosts.indexOf(parseShellyId(id).host) !== -1;
+      });
+      localStorage.setItem('pebble_lights_config', JSON.stringify(kept));
+    }
+
     console.log('Config saved.');
+    if (config.hueAction === 'pair') pairHue(config.hueIp);
+    if (config.hueAction === 'unpair') unpairHue();
     // Dopo aver salvato, aggiorna lo stato
     updateLights();
     updateSensor();
