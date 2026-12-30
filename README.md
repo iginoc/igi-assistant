@@ -1,4 +1,4 @@
-# Menu Hassio for Pebble
+# igi Assistant
 
 A Pebble watchapp to monitor sensors, control lights and switches, and chat through Home Assistant. Lights can also come directly from a Philips Hue bridge or from Shelly devices.
 
